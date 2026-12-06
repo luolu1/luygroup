@@ -105,6 +105,8 @@ def _upgrade_sqlite_schema(conn) -> None:  # type: ignore[no-untyped-def]
         "verifications": {
             "failed_attempts": "INTEGER DEFAULT 0",
             "message_chat_id": "BIGINT",
+            "webapp_expected_hash": "VARCHAR(128)",
+            "webapp_data": "TEXT",
         },
         "console_users": {
             "token_value": "VARCHAR(128)",
@@ -135,6 +137,8 @@ def _upgrade_sqlite_schema(conn) -> None:  # type: ignore[no-untyped-def]
         "groups": {
             "auto_delete_messages": "BOOLEAN DEFAULT 1",
             "ai_provider_id": "INTEGER",
+            "verification_mode": "VARCHAR(16) DEFAULT 'image'",
+            "verification_webapp_url": "VARCHAR(512) DEFAULT ''",
         },
         "payment_orders": {
             "fee_cents": "INTEGER NOT NULL DEFAULT 0",

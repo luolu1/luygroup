@@ -470,6 +470,15 @@ try:
                     and "自动（按优先级选择）" in r.text,
                     r.text[:600],
                 )
+            if tab == "join":
+                check(
+                    "join tab offers webapp verification mode selector",
+                    'name="verification_mode"' in r.text
+                    and 'value="webapp"' in r.text
+                    and 'value="hybrid"' in r.text
+                    and 'name="verification_webapp_url"' in r.text,
+                    r.text[:600],
+                )
 
         con = connect()
         provider_row = con.execute(
@@ -490,6 +499,39 @@ try:
         check(
             "group ai binding saves the chosen interface",
             stored is not None and stored[0] == bind_provider_id,
+            str(stored),
+        )
+        r = client.post(
+            "/groups/-1001234567890/settings",
+            data={
+                "_scope": "join",
+                "verification_mode": "webapp",
+                "verification_webapp_url": "https://verify.example.com/verify",
+            },
+            follow_redirects=False,
+        )
+        con = connect()
+        stored = con.execute(
+            "SELECT verification_mode, verification_webapp_url FROM groups WHERE id = -1001234567890"
+        ).fetchone()
+        check(
+            "group webapp verification settings are saved",
+            r.status_code == 303
+            and stored == ("webapp", "https://verify.example.com/verify"),
+            f"{r.status_code} {stored}",
+        )
+        r = client.post(
+            "/groups/-1001234567890/settings",
+            data={"_scope": "join", "verification_webapp_url": "verify.example.com/x"},
+            follow_redirects=False,
+        )
+        con = connect()
+        stored = con.execute(
+            "SELECT verification_webapp_url FROM groups WHERE id = -1001234567890"
+        ).fetchone()
+        check(
+            "group webapp url without scheme is prefixed with https",
+            stored == ("https://verify.example.com/x",),
             str(stored),
         )
         r = client.get("/groups/-1001234567890?tab=ai")

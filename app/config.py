@@ -51,6 +51,16 @@ class DefaultsConfig(BaseModel):
     points_per_message: int = 1
     points_cooldown: int = 60
     daily_bonus: int = 5
+    verification_mode: str = "image"
+    verification_webapp_url: str = ""
+
+    @field_validator("verification_mode")
+    @classmethod
+    def _valid_verification_mode(cls, value: str) -> str:
+        mode = (value or "image").strip().lower()
+        if mode not in {"image", "webapp", "hybrid"}:
+            raise ValueError("verification_mode 只能是 image、webapp 或 hybrid")
+        return mode
 
 
 class AIProviderSeed(BaseModel):

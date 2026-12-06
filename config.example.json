@@ -40,7 +40,9 @@
     "sample_daily_quota": 500,
     "points_per_message": 1,
     "points_cooldown": 60,
-    "daily_bonus": 5
+    "daily_bonus": 5,
+    "verification_mode": "image",
+    "verification_webapp_url": ""
   },
   "ai": {
     "timeout": 60,

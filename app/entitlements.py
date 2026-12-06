@@ -135,6 +135,8 @@ FIELD_FEATURES: dict[str, str] = {
     "require_username": "verify_advanced",
     "invite_redemption": "verify_advanced",
     "bio_block_keywords": "verify_advanced",
+    "verification_mode": "verify_advanced",
+    "verification_webapp_url": "verify_advanced",
     "ai_ad_enabled": "ai",
     "ai_assistant_enabled": "ai",
     "ai_chat_enabled": "ai",

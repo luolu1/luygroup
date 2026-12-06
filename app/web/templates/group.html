@@ -472,6 +472,31 @@
     <textarea id="bio_block_keywords" name="bio_block_keywords" rows="3"
               placeholder="每行或逗号分隔，用于近似检查姓名与用户名">{{ group.bio_block_keywords or '' }}</textarea>
     <div class="hint">Telegram Bot API 无法读取用户简介，此功能只能检查姓名与用户名。</div>
+
+    <div class="field" style="margin-top:14px">
+      <label>入群验证方式</label>
+      <label class="switch">
+        <input type="radio" name="verification_mode" value="image" {% if group.verification_mode == 'image' %}checked{% endif %}>
+        <span><span class="t">图片验证码</span><span class="d">在私聊发图片验证码，点击对应按钮（默认）。</span></span>
+      </label>
+      <label class="switch">
+        <input type="radio" name="verification_mode" value="webapp" {% if group.verification_mode == 'webapp' %}checked{% endif %}>
+        <span><span class="t">小程序滑块验证</span><span class="d">点击按钮打开 Telegram 小程序，完成图片滑块验证后入群。</span></span>
+      </label>
+      <label class="switch">
+        <input type="radio" name="verification_mode" value="hybrid" {% if group.verification_mode == 'hybrid' %}checked{% endif %}>
+        <span><span class="t">两者并存</span><span class="d">图片码与小程序按钮同时提供，用户可二选一。</span></span>
+      </label>
+      <div class="hint">小程序模式需先在下方填写小程序 HTTPS 地址，且地址须对 Telegram 可访问。</div>
+    </div>
+
+    <div class="field" style="margin-top:10px">
+      <label for="verification_webapp_url">小程序地址（HTTPS）</label>
+      <input id="verification_webapp_url" name="verification_webapp_url" type="url"
+             value="{{ group.verification_webapp_url or '' }}"
+             placeholder="https://你的域名/verify">
+      <div class="hint">例如 https://verify.example.com/verify。用户点击验证时会自动附加 ?token=...。</div>
+    </div>
     {% else %}
     <div class="alert small">用户名必填、邀请码核销与姓名/用户名关键词检查属于订阅版功能。</div>
     {% endif %}

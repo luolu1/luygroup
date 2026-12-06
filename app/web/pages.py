@@ -16,6 +16,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import (
     HTMLResponse,
+    JSONResponse,
     RedirectResponse,
 )
 from fastapi.templating import Jinja2Templates
@@ -159,6 +160,8 @@ SETTING_SCOPES: dict[str, set[str]] = {
     "join": {
         "verify_enabled",
         "verify_timeout",
+        "verification_mode",
+        "verification_webapp_url",
         "require_username",
         "bio_block_keywords",
         "invite_redemption",
@@ -1442,6 +1445,16 @@ async def save_group_settings(
             group.ai_provider_id = chosen
     if want("verify_timeout"):
         group.verify_timeout = _int(form, "verify_timeout", group.verify_timeout or 300, 60, 86400)
+    if want("verification_mode"):
+        mode = str(form.get("verification_mode") or group.verification_mode or "image").strip().lower()
+        if mode not in {"image", "webapp", "hybrid"}:
+            mode = "image"
+        group.verification_mode = mode
+    if want("verification_webapp_url"):
+        url = str(form.get("verification_webapp_url") or "").strip()
+        if url and not (url.startswith("http://") or url.startswith("https://")):
+            url = "https://" + url
+        group.verification_webapp_url = url[:512]
     if want("points_per_message"):
         group.points_per_message = _int(
             form, "points_per_message", group.points_per_message or 0, 0, 100000
@@ -1460,6 +1473,27 @@ async def save_group_settings(
     )
     tab = SCOPE_TABS.get(scope, "settings")
     return _redirect(f"/groups/{group.id}", msg="群设置已保存", tab=tab)
+
+
+@router.get("/api/webapp/challenge", response_class=JSONResponse)
+async def webapp_challenge_api(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """小程序前端按 token 获取滑块验证挑战码。
+
+    不要求会话登录：token 本身即一次性秘密，仅在验证会话 pending 期间有效。
+    前端拿到 hash 后，用户完成滑块时把它作为 signature 通过 web_app_data 回传。
+    """
+    token = str(request.query_params.get("token") or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="缺少 token")
+    verification = await session.scalar(
+        select(Verification).where(Verification.token == token)
+    )
+    if verification is None or verification.status != "pending":
+        raise HTTPException(status_code=404, detail="验证会话不存在或已失效")
+    return {"hash": verification.webapp_expected_hash or ""}
 
 
 @router.post("/groups/{group_id}/admins/add")

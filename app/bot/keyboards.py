@@ -1,7 +1,7 @@
 """Inline keyboards used by the bot."""
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 
@@ -58,6 +58,61 @@ def verification_kb(
 def verification_private_kb(url: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="🔐 开始私聊验证", url=url))
+    return builder.as_markup()
+
+
+def verification_webapp_kb(token: str, webapp_url: str) -> InlineKeyboardMarkup:
+    """点击后打开 Telegram 小程序，完成图片滑块验证。"""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="🔐 点击验证",
+            web_app=WebAppInfo(url=f"{webapp_url}?token={token}"),
+        )
+    )
+    builder.row(InlineKeyboardButton(text="🔄 换一张", callback_data=f"verifynew:{token}"))
+    return builder.as_markup()
+
+
+def verification_mode_kb(
+    token: str,
+    channels: list[tuple[str, str]],
+    options: list[str],
+    *,
+    mode: str,
+    webapp_url: str,
+) -> InlineKeyboardMarkup:
+    """按验证模式组装键盘。
+
+    - image：仅图片验证码选项（现有行为）
+    - webapp：仅小程序滑块按钮
+    - hybrid：图片码与小程序按钮并存，用户二选一
+    """
+    builder = InlineKeyboardBuilder()
+    for title, link in channels:
+        if link:
+            builder.row(InlineKeyboardButton(text=f"📢 {title}", url=link))
+
+    if mode in {"image", "hybrid"}:
+        for index in range(0, len(options), 2):
+            buttons = [
+                InlineKeyboardButton(
+                    text=f"🔤 {option}",
+                    callback_data=f"verify:{token}:{index + offset}",
+                )
+                for offset, option in enumerate(options[index : index + 2])
+            ]
+            builder.row(*buttons)
+
+    if mode in {"webapp", "hybrid"} and webapp_url:
+        builder.row(
+            InlineKeyboardButton(
+                text="🔐 用小程序验证",
+                web_app=WebAppInfo(url=f"{webapp_url}?token={token}"),
+            )
+        )
+
+    builder.row(InlineKeyboardButton(text="🔄 换一张", callback_data=f"verifynew:{token}"))
     return builder.as_markup()
 
 

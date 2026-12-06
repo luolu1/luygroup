@@ -58,6 +58,18 @@ def captcha_options(token: str) -> list[str]:
     return result
 
 
+def webapp_challenge(token: str, user_id: int, group_id: int) -> str:
+    """一次性挑战码，供 Telegram 小程序滑块验证提交时与服务端比对。
+
+    小程序前端需先向控制台接口请求该码，用户完成滑块后把签名通过
+    ``web_app_data`` 回传；机器人收到后比对是否与本地预期一致，从而
+    确认验证来自该小程序页面而非伪造的消息。
+    """
+    secret = (get_config().web.secret_key or "groupguard").encode("utf-8")
+    message = f"webapp:{token}:{user_id}:{group_id}".encode()
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
 def _load_font(size: int) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
     for raw in _FONT_CANDIDATES:
         path = Path(raw)

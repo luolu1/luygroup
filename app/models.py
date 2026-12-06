@@ -44,6 +44,13 @@ class JsonMixin:
 
 
 class Group(Base):
+    """群组配置记录。id 即 Telegram 聊天 ID。
+
+    验证模式字段：
+    - image：图片验证码（默认，现有行为）
+    - webapp：Telegram 小程序滑块验证（需配置 verification_webapp_url）
+    - hybrid：图片码与小程序并存，用户可二选一
+    """
     __tablename__ = "groups"
 
     id = Column(BigInteger, primary_key=True, autoincrement=False)  # Telegram chat id
@@ -87,6 +94,8 @@ class Group(Base):
     require_username = Column(Boolean, default=False)
     bio_block_keywords = Column(Text, default="")
     invite_redemption = Column(Boolean, default=False)
+    verification_mode = Column(String(16), default="image")
+    verification_webapp_url = Column(String(512), default="")
 
     # ---- welcome / rules ----
     welcome_enabled = Column(Boolean, default=True)
@@ -468,6 +477,12 @@ class AIEvent(Base):
 
 
 class Verification(Base):
+    """一次入群验证会话。
+
+    status 可取 pending / passed / timeout / kicked。
+    webapp_expected_hash 为 WebApp 滑块验证的本地预期哈希，用于与用户提交的
+    web_app_data 比对；webapp_data 留存收到的原始载荷，仅用于审计。
+    """
     __tablename__ = "verifications"
 
     id = Column(Integer, primary_key=True)
@@ -480,6 +495,8 @@ class Verification(Base):
     created_at = Column(DateTime, default=utcnow)
     passed_at = Column(DateTime, nullable=True)
     failed_attempts = Column(Integer, default=0)
+    webapp_expected_hash = Column(String(128), nullable=True)
+    webapp_data = Column(Text, nullable=True)
 
     __table_args__ = (Index("ix_verification_group_user_status", "group_id", "user_id", "status"),)
 

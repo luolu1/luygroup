@@ -232,6 +232,56 @@ async def lifecycle(group_id: int, *, username_only: bool, moderated: bool = Fal
         assert (final.message_chat_id, final.message_id) in transport.deleted
 
 
+async def webapp_pass(group_id: int) -> None:
+    """WebApp 滑块验证提交后，机器人应标记通过并解除限制。"""
+    user = User(id=abs(group_id), is_bot=False, first_name="WebApp")
+    transport = OfflineVerificationSession(user)
+    async with Bot("123456:OFFLINE_WEBAPP", session=transport) as bot:
+        actor = User(id=bot.id, is_bot=True, first_name="Offline bot")
+        async with session_scope() as session:
+            session.add(Group(
+                id=group_id, verify_enabled=True, verification_mode="webapp",
+                verification_webapp_url="https://verify.example.com/verify",
+                welcome_enabled=False,
+            ))
+            session.add(Member(group_id=group_id, user_id=user.id))
+            await session.flush()
+
+        token = "webapp-smoke-token"
+        expected = captcha.webapp_challenge(token, user.id, group_id)
+        async with session_scope() as session:
+            session.add(Verification(
+                group_id=group_id, user_id=user.id, token=token, status="pending",
+                created_at=utcnow(), webapp_expected_hash=expected,
+            ))
+            await session.flush()
+            vid = (await session.scalar(select(Verification.id).where(
+                Verification.token == token
+            )))
+
+        msg = Message.model_validate({
+            "message_id": 1,
+            "date": int(datetime.now(UTC).timestamp()),
+            "chat": {"id": user.id, "type": "private"},
+            "from_user": {"id": user.id, "is_bot": False, "first_name": "WebApp"},
+            "web_app_data": {
+                "button_text": "提交验证",
+                "data": json.dumps({"token": token, "signature": expected}),
+            },
+        })
+        await join.on_webapp_data(msg, bot)
+
+        async with session_scope() as session:
+            row = await session.get(Verification, vid)
+            member = await session.scalar(select(Member).where(
+                Member.group_id == group_id, Member.user_id == user.id,
+            ))
+        print("WEBAPP DEBUG calls:", transport.calls)
+        assert row is not None and row.status == "passed", row
+        assert member is not None and member.is_verified and not member.verification_restricted
+        assert "sendMessage" in transport.calls, transport.calls
+
+
 async def main() -> None:
     try:
         await init_db()
@@ -249,6 +299,13 @@ async def main() -> None:
                     print(f"FAIL {name}: {error}")
                 else:
                     print(f"PASS {name}: two removals, fresh tokens/deadlines, stale callback rejected, pass permissions")
+            try:
+                await webapp_pass(-100904)
+            except AssertionError as error:
+                failures.append("WebApp sliding verification pass")
+                print(f"FAIL WebApp sliding verification pass: {error}")
+            else:
+                print("PASS WebApp sliding verification pass: token matched, member verified, restrictions lifted")
             for group_id, name, inviter_is_admin in (
                 (-100911, "non-admin inviter is not bound as owner", False),
                 (-100912, "admin inviter is bound as owner", True),
@@ -259,7 +316,7 @@ async def main() -> None:
                     print(f"FAIL {name}: owner binding present={bound}")
                 else:
                     print(f"PASS {name}")
-        assert not failures, failures
+            assert not failures, failures
     finally:
         join._processed.clear()
         await dispose_db()
