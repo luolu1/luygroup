@@ -481,13 +481,13 @@
       </label>
       <label class="switch">
         <input type="radio" name="verification_mode" value="webapp" {% if group.verification_mode == 'webapp' %}checked{% endif %}>
-        <span><span class="t">小程序滑块验证</span><span class="d">点击按钮打开 Telegram 小程序，完成图片滑块验证后入群。</span></span>
+        <span><span class="t">外部网页滑块验证</span><span class="d">点击按钮在浏览器打开验证页，把滑块拖到缺口处，完成后自动入群。</span></span>
       </label>
       <label class="switch">
         <input type="radio" name="verification_mode" value="hybrid" {% if group.verification_mode == 'hybrid' %}checked{% endif %}>
-        <span><span class="t">两者并存</span><span class="d">图片码与小程序按钮同时提供，用户可二选一。</span></span>
+        <span><span class="t">两者并存</span><span class="d">图片码与外部网页滑块验证同时提供，用户可二选一。</span></span>
       </label>
-      <div class="hint">小程序模式需先在下方填写小程序 HTTPS 地址，且地址须对 Telegram 可访问。</div>
+      <div class="hint">外部验证页需先在下方填写 HTTPS 地址，且地址须对 Telegram 用户浏览器直接可访问。</div>
     </div>
 
     <div class="field" style="margin-top:10px">
