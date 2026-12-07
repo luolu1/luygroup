@@ -913,9 +913,14 @@
     <form method="post" action="/groups/{{ gid }}/channels/add">
       <div class="form-grid">
         <div class="field">
-          <label for="channel_id">频道 ID</label>
-          <input id="channel_id" name="channel_id" type="text" inputmode="numeric" required placeholder="-1001234567890">
-          <div class="hint">机器人需是频道管理员才能校验订阅状态。</div>
+          <label for="channel_id">频道 ID（可选）</label>
+          <input id="channel_id" name="channel_id" type="text" inputmode="numeric" placeholder="-1001234567890">
+          <div class="hint">或在下方填频道链接自动获取 ID。机器人需是频道管理员才能校验订阅状态。</div>
+        </div>
+        <div class="field">
+          <label for="channel_link">频道链接（可选）</label>
+          <input id="channel_link" name="channel_link" type="url" maxlength="512" placeholder="https://t.me/channelname">
+          <div class="hint">填写频道公开链接后，系统会自动获取频道 ID。</div>
         </div>
         <div class="field">
           <label for="title">展示名称</label>

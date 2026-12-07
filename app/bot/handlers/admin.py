@@ -938,12 +938,12 @@ async def cmd_addchannel(message: Message, bot: Bot) -> None:
         group, actor = ctx
         args = helpers.parse_args(message.text)
         if not args:
-            await _reply_error(message, "用法：/addchannel @频道 [邀请链接]")
+            await _reply_error(message, "用法：/addchannel @频道 [邀请链接]\n支持直接填频道链接，如 https://t.me/channelname")
             return
         raw = args[0]
         link = args[1] if len(args) > 1 and args[1].startswith(("http://", "https://")) else ""
         try:
-            chat = await bot.get_chat(int(raw) if raw.lstrip("-").isdigit() else raw)
+            chat = await _resolve_chat(bot, raw)
         except TelegramAPIError as exc:
             await _reply_error(message, f"无法获取频道：{exc}")
             return
@@ -978,7 +978,48 @@ async def cmd_addchannel(message: Message, bot: Bot) -> None:
                 )
             )
         await repo.add_log(session, group.id, actor, "addchannel", chat.id, chat.title or "")
-        await message.reply(f"✅ 已添加必关频道：{escape(chat.title or str(chat.id))}")
+        await message.reply(f"✅ 已添加必关频道：{escape(chat.title or str(chat.id))}\n频道 ID：`{chat.id}`")
+
+
+def _resolve_chat_identifier(raw: str) -> str:
+    """把各种频道标识符解析为 getChat 可接受的用户名或数字 ID。
+
+    支持 @channelname / channelname、https://t.me/channelname、t.me/channelname
+    以及 -1001234567890 这种纯数字频道 ID。
+    """
+    from urllib.parse import urlparse
+
+    text = raw.strip()
+    if not text:
+        return text
+
+    if text.lstrip("-").isdigit():
+        return text
+
+    if text.startswith("@"):
+        text = text[1:]
+
+    if text.startswith(("http://", "https://")):
+        try:
+            path = urlparse(text).path.strip("/")
+            if path:
+                return path
+        except Exception:
+            pass
+        return text
+
+    if "/" in text:
+        candidate = text.split("/")[-1]
+        if candidate:
+            return candidate
+
+    return text
+
+
+async def _resolve_chat(bot: Bot, raw: str):
+    """按标识符获取聊天对象，自动解析频道链接。"""
+    identifier = _resolve_chat_identifier(raw)
+    return await bot.get_chat(identifier)
 
 
 @router.message(Command("delchannel"))

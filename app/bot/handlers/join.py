@@ -646,8 +646,11 @@ async def on_new_members(message: Message, bot: Bot) -> None:
 
 @router.my_chat_member()
 async def on_my_chat_member(update: ChatMemberUpdated, bot: Bot) -> None:
-    """Register the group and send onboarding when the bot itself is added."""
+    """Register the group/channel and send onboarding when the bot itself is added."""
     chat = update.chat
+    if chat.type == "channel":
+        await _on_my_channel_member(update, bot)
+        return
     if chat.type not in {"group", "supergroup"}:
         return
     old = getattr(update.old_chat_member.status, "value", str(update.old_chat_member.status))
@@ -738,6 +741,42 @@ async def on_my_chat_member(update: ChatMemberUpdated, bot: Bot) -> None:
             "bot_added" if joined else "bot_promoted",
             me.id,
             "机器人进群" if joined else "机器人被设为管理员",
+        )
+
+
+async def _on_my_channel_member(update: ChatMemberUpdated, bot: Bot) -> None:
+    """机器人被添加为频道管理员时，自动记录频道 ID，便于后续作为必关频道使用。"""
+    chat = update.chat
+    old = getattr(update.old_chat_member.status, "value", str(update.old_chat_member.status))
+    new = getattr(update.new_chat_member.status, "value", str(update.new_chat_member.status))
+    me = await bot.me()
+    if update.new_chat_member.user.id != me.id:
+        return
+    joined = old in {"left", "kicked"} and new in {"member", "administrator", "creator"}
+    promoted = old in {"member", "restricted"} and new in {"administrator", "creator"}
+    if not (joined or promoted):
+        return
+
+    async with session_scope() as session:
+        group = await repo.ensure_group(
+            session,
+            chat.id,
+            title=chat.title or "",
+            username=chat.username or "",
+            chat_type="channel",
+            owner_id=None,
+        )
+        try:
+            group.member_count = await bot.get_chat_member_count(chat.id)
+        except TelegramAPIError:
+            pass
+        await repo.add_log(
+            session,
+            chat.id,
+            update.from_user.id if update.from_user else None,
+            "bot_added" if joined else "bot_promoted",
+            me.id,
+            "机器人进频道" if joined else "机器人被设为频道管理员",
         )
 
     if joined and not _claim(chat.id, me.id):

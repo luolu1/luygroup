@@ -2152,9 +2152,43 @@ async def add_channel(
     await _require_group_access(session, request, group)
     form = await request.form()
     channel_id = _optional_int(form, "channel_id")
+    channel_link = str(form.get("channel_link") or "").strip()
+    username = _text(form, "username", 255).lstrip("@")
+    title = _text(form, "title", 255)
+    invite_link = _text(form, "invite_link", 512)
+
+    if channel_link and not channel_id:
+        identifier = channel_link
+        if identifier.startswith("@"):
+            identifier = identifier[1:]
+        if identifier.startswith(("http://", "https://")):
+            try:
+                from urllib.parse import urlparse
+
+                path = urlparse(identifier).path.strip("/")
+                if path:
+                    identifier = path
+            except Exception:
+                pass
+        elif "/" in identifier:
+            candidate = identifier.split("/")[-1]
+            if candidate:
+                identifier = candidate
+        try:
+            chat = await _telegram_call("getChat", {"chat_id": identifier})
+        except ValueError as exc:
+            return _redirect(f"/groups/{group.id}", err=f"无法解析频道链接：{exc}", tab="channels")
+        chat_id_val = int(chat.get("id"))
+        channel_id = chat_id_val
+        if not title:
+            title = str(chat.get("title") or "")
+        if not username:
+            username = str(chat.get("username") or "")
+        if not invite_link:
+            invite_link = str(chat.get("invite_link") or "")
+
     if not channel_id:
         return _redirect(f"/groups/{group.id}", err="频道 ID 无效", tab="channels")
-    username = _text(form, "username", 255).lstrip("@")
     existing = await session.scalar(
         select(RequiredChannel).where(
             RequiredChannel.group_id == group.id,
@@ -2162,17 +2196,17 @@ async def add_channel(
         )
     )
     if existing:
-        existing.title = _text(form, "title", 255, existing.title or "")
+        existing.title = title or existing.title or ""
         existing.username = username
-        existing.invite_link = _text(form, "invite_link", 512, existing.invite_link or "")
+        existing.invite_link = invite_link or existing.invite_link or ""
     else:
         session.add(
             RequiredChannel(
                 group_id=group.id,
                 channel_id=channel_id,
-                title=_text(form, "title", 255),
+                title=title or "",
                 username=username,
-                invite_link=_text(form, "invite_link", 512),
+                invite_link=invite_link,
             )
         )
     await repo.add_log(session, group.id, admin_id, "web_channel_add", channel_id, "")
