@@ -93,7 +93,6 @@ def render_captcha(code: str) -> bytes:
     image = Image.new("RGB", (width, height), background)
     draw = ImageDraw.Draw(image)
 
-    # Background interference.
     for _ in range(12):
         color = (rng.randint(150, 215), rng.randint(150, 215), rng.randint(150, 215))
         draw.line(
@@ -135,7 +134,6 @@ def render_captcha(code: str) -> bytes:
         y = (height - char_image.height) // 2 + rng.randint(-9, 9)
         image.paste(char_image, (x, y), char_image)
 
-    # Foreground interference, drawn after the text.
     for _ in range(7):
         color = (rng.randint(60, 150), rng.randint(60, 150), rng.randint(60, 150))
         draw.line(
@@ -155,3 +153,78 @@ def render_captcha(code: str) -> bytes:
     output = BytesIO()
     image.save(output, format="PNG", optimize=True)
     return output.getvalue()
+
+
+def render_slider_puzzle(token: str) -> tuple[bytes, int]:
+    """生成图片滑块谜题：背景图 + 缺口，返回 (PNG bytes, 缺口中心 X)。
+
+    谜题由 token 决定的伪随机生成，前端只收到一张背景图与可拖拽的滑块，
+    缺口位置不可见于前端，完成滑块后提交的偏移量与 gap_x 比对。
+    """
+    width, height = 340, 170
+    seed = int.from_bytes(hashlib.sha256(token.encode()).digest()[:8], "big")
+    bg_rng = random.Random(seed)
+    rng = random.Random(seed ^ 0x9E3779B97F4A7C15)
+    background = (bg_rng.randint(230, 245), bg_rng.randint(230, 245), bg_rng.randint(230, 245))
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
+
+    for _ in range(14):
+        color = (bg_rng.randint(150, 220), bg_rng.randint(150, 220), bg_rng.randint(150, 220))
+        draw.line(
+            [
+                (bg_rng.randint(0, width), bg_rng.randint(0, height)),
+                (bg_rng.randint(0, width), bg_rng.randint(0, height)),
+            ],
+            fill=color,
+            width=bg_rng.randint(1, 2),
+        )
+    for _ in range(300):
+        color = (bg_rng.randint(140, 220), bg_rng.randint(140, 220), bg_rng.randint(140, 220))
+        draw.point(
+            (bg_rng.randint(0, width - 1), bg_rng.randint(0, height - 1)), fill=color
+        )
+
+    for _ in range(6):
+        x0 = bg_rng.randint(0, width)
+        y0 = bg_rng.randint(0, height)
+        points = []
+        for t in range(0, width, 8):
+            x = t
+            y = y0 + int(20 * __import__("math").sin(t / 40 + x0 / 10)) + bg_rng.randint(-4, 4)
+            if 0 <= y < height:
+                points.append((x, y))
+        if len(points) > 1:
+            draw.line(points, fill=(180, 180, 190), width=bg_rng.randint(1, 3))
+
+    gap_x = rng.randint(90, width - 90)
+    gap_y = height // 2
+    gap_radius = 42
+
+    mask = Image.new("L", (width, height), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    mask_draw.ellipse(
+        (gap_x - gap_radius, gap_y - gap_radius, gap_x + gap_radius, gap_y + gap_radius),
+        fill=255,
+    )
+    blurred_mask = mask.filter(__import__("PIL.ImageFilter", fromlist=["GaussianBlur"]).GaussianBlur(6))
+
+    hole_color = (200, 205, 210)
+    hole = Image.new("RGB", (width, height), hole_color)
+    composite = Image.composite(hole, image, blurred_mask)
+
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    overlay_draw = ImageDraw.Draw(overlay)
+    overlay_draw.ellipse(
+        (gap_x - gap_radius - 3, gap_y - gap_radius - 3, gap_x + gap_radius + 3, gap_y + gap_radius + 3),
+        outline=(70, 130, 200, 120),
+        width=3,
+    )
+    composite = Image.alpha_composite(composite.convert("RGBA"), overlay).convert("RGB")
+
+    draw = ImageDraw.Draw(composite)
+    draw.rectangle((1, 1, width - 2, height - 2), outline=(160, 160, 160), width=2)
+
+    output = BytesIO()
+    composite.save(output, format="PNG", optimize=True)
+    return output.getvalue(), gap_x

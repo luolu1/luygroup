@@ -497,6 +497,7 @@ class Verification(Base):
     failed_attempts = Column(Integer, default=0)
     webapp_expected_hash = Column(String(128), nullable=True)
     webapp_data = Column(Text, nullable=True)
+    webapp_gap_x = Column(Integer, nullable=True)
 
     __table_args__ = (Index("ix_verification_group_user_status", "group_id", "user_id", "status"),)
 

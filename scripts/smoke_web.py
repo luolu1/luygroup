@@ -534,6 +534,57 @@ try:
             stored == ("https://verify.example.com/x",),
             str(stored),
         )
+        con = connect()
+        con.execute(
+            "INSERT INTO verifications (group_id, user_id, token, status, created_at, webapp_gap_x, failed_attempts) "
+            "VALUES (-1001234567890, 111, 'slider-smoke-token', 'pending', datetime('now'), 150, 0)"
+        )
+        con.commit()
+
+        async def fake_tg_request(method: str, payload: dict) -> None:
+            fake_tg_request.calls.append((method, payload))
+        fake_tg_request.calls = []
+
+        with patch.object(web_pages, "_telegram_request", side_effect=fake_tg_request):
+            r = client.get("/api/webapp/verify?token=slider-smoke-token&offset=120")
+        check(
+            "slider verify rejects offset outside threshold",
+            r.status_code == 200 and not r.json().get("ok"),
+            r.text,
+        )
+        con = connect()
+        row = con.execute(
+            "SELECT status, failed_attempts FROM verifications WHERE token='slider-smoke-token'"
+        ).fetchone()
+        check(
+            "slider verify bad offset keeps pending and counts failure",
+            row == ("pending", 1),
+            str(row),
+        )
+
+        with patch.object(web_pages, "_telegram_request", side_effect=fake_tg_request):
+            r = client.get("/api/webapp/verify?token=slider-smoke-token&offset=150")
+        check(
+            "slider verify accepts offset within threshold",
+            r.status_code == 200 and r.json() == {"ok": True},
+            r.text,
+        )
+        con = connect()
+        row = con.execute(
+            "SELECT status, failed_attempts FROM verifications WHERE token='slider-smoke-token'"
+        ).fetchone()
+        check(
+            "slider verify marks verification passed",
+            row is not None and row[0] == "passed",
+            str(row),
+        )
+
+        r = client.get("/verify")
+        check(
+            "slider verify page renders",
+            r.status_code == 200 and ("<canvas" in r.text or "slider" in r.text.lower()),
+            r.text[:200],
+        )
         r = client.get("/groups/-1001234567890?tab=ai")
         check(
             "group ai tab marks the bound interface as selected",

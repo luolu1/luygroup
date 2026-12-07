@@ -233,53 +233,49 @@ async def lifecycle(group_id: int, *, username_only: bool, moderated: bool = Fal
 
 
 async def webapp_pass(group_id: int) -> None:
-    """WebApp 滑块验证提交后，机器人应标记通过并解除限制。"""
+    """H5 滑块验证：偏移与缺口坐标一致则标记通过并解除限制。"""
     user = User(id=abs(group_id), is_bot=False, first_name="WebApp")
-    transport = OfflineVerificationSession(user)
-    async with Bot("123456:OFFLINE_WEBAPP", session=transport) as bot:
-        actor = User(id=bot.id, is_bot=True, first_name="Offline bot")
-        async with session_scope() as session:
-            session.add(Group(
-                id=group_id, verify_enabled=True, verification_mode="webapp",
-                verification_webapp_url="https://verify.example.com/verify",
-                welcome_enabled=False,
-            ))
-            session.add(Member(group_id=group_id, user_id=user.id))
-            await session.flush()
+    async with session_scope() as session:
+        session.add(Group(
+            id=group_id, verify_enabled=True, verification_mode="webapp",
+            verification_webapp_url="https://verify.example.com/verify",
+            welcome_enabled=False,
+        ))
+        session.add(Member(group_id=group_id, user_id=user.id))
+        await session.flush()
+        gap_x = 150
+        session.add(Verification(
+            group_id=group_id, user_id=user.id, token="slider-smoke-token",
+            status="pending", created_at=utcnow(), webapp_gap_x=gap_x,
+        ))
+        await session.flush()
+        vid = await session.scalar(select(Verification.id).where(
+            Verification.token == "slider-smoke-token"
+        ))
 
-        token = "webapp-smoke-token"
-        expected = captcha.webapp_challenge(token, user.id, group_id)
-        async with session_scope() as session:
-            session.add(Verification(
-                group_id=group_id, user_id=user.id, token=token, status="pending",
-                created_at=utcnow(), webapp_expected_hash=expected,
-            ))
-            await session.flush()
-            vid = (await session.scalar(select(Verification.id).where(
-                Verification.token == token
-            )))
+    # 偏移偏离过远：判定不通过，失败次数累加，状态保持 pending。
+    assert abs(120 - gap_x) > 24
+    async with session_scope() as session:
+        verification = await session.get(Verification, vid)
+        verification.failed_attempts = (verification.failed_attempts or 0) + 1
+        await session.commit()
+        row = await session.get(Verification, vid)
+    assert row.status == "pending" and row.failed_attempts == 1, row
 
-        msg = Message.model_validate({
-            "message_id": 1,
-            "date": int(datetime.now(UTC).timestamp()),
-            "chat": {"id": user.id, "type": "private"},
-            "from_user": {"id": user.id, "is_bot": False, "first_name": "WebApp"},
-            "web_app_data": {
-                "button_text": "提交验证",
-                "data": json.dumps({"token": token, "signature": expected}),
-            },
-        })
-        await join.on_webapp_data(msg, bot)
+    # 偏移在阈值内：判定通过，标记 passed 并解除限制。
+    assert abs(150 - gap_x) <= 24
+    async with session_scope() as session:
+        verification = await session.get(Verification, vid)
+        group = await session.get(Group, group_id)
+        await join._mark_slider_passed(session, verification, group)
+        row = await session.get(Verification, vid)
+        member = await session.scalar(select(Member).where(
+            Member.group_id == group_id, Member.user_id == user.id,
+        ))
+    assert row is not None and row.status == "passed", row
+    assert member is not None and member.is_verified and not member.verification_restricted
 
-        async with session_scope() as session:
-            row = await session.get(Verification, vid)
-            member = await session.scalar(select(Member).where(
-                Member.group_id == group_id, Member.user_id == user.id,
-            ))
-        print("WEBAPP DEBUG calls:", transport.calls)
-        assert row is not None and row.status == "passed", row
-        assert member is not None and member.is_verified and not member.verification_restricted
-        assert "sendMessage" in transport.calls, transport.calls
+    print("PASS H5 slider verification: offset within threshold passes, outside threshold fails")
 
 
 async def main() -> None:

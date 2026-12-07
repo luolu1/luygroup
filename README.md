@@ -44,7 +44,7 @@ Telegram 群组管理机器人 + Web 控制台。集封禁禁言、反广告、�
 - 白名单 / 免检名单；Telegram 群管理员与机器人全局管理员自动免疫
 - 管理日志：命令操作、验证、举报、抽奖、竞拍等事件记录
 - 必关频道：进群时必须关注的频道，支持多个
-- 进群验证：图片验证码（点击对应按钮）或 Telegram 小程序图片滑块验证（两者可并存）、答错立即换图、累计答错 3 次移出、超时踢出、必须设置用户名、邀请链接核销
+- 进群验证：图片验证码（点击对应按钮）或外部网页图片滑块验证（点击按钮在浏览器打开，完成滑块后自动入群）、答错立即换图、累计答错 3 次移出、超时踢出、必须设置用户名、邀请链接核销
 - 群组自动登记：机器人被拉入群组或收到消息时自动创建群组记录；也可在控制台手动添加
 - 新人欢迎语：验证通过或直接进群后自动发送，支持 `{name}`、`{group}`、`{id}` 占位符
 - 全局黑名单：进群自动拦截并封禁，全机器人共享
@@ -456,8 +456,8 @@ Epay 配置修改后重启 Web 服务以加载配置：`docker compose up -d --b
 | `points_per_message` | 1 | 每条消息获得的积分 |
 | `points_cooldown` | 60 | 发言积分冷却（秒） |
 | `daily_bonus` | 5 | 每日签到奖励 |
-| `verification_mode` | image | 入群验证方式：`image`（图片验证码，默认）、`webapp`（Telegram 小程序图片滑块验证）、`hybrid`（两者并存） |
-| `verification_webapp_url` | "" | 小程序 HTTPS 地址，如 `https://verify.example.com/verify`；verification_mode 为 webapp/hybrid 时必填 |
+| `verification_mode` | image | 入群验证方式：`image`（图片验证码，默认）、`webapp`（外部网页图片滑块验证，点击按钮在浏览器打开）、`hybrid`（两者并存） |
+| `verification_webapp_url` | "" | 外部验证页 HTTPS 地址，如 `https://verify.example.com/verify`；verification_mode 为 webapp/hybrid 时必填，且须对 Telegram 用户浏览器直接可访问 |
 
 ### `ai`
 
@@ -902,7 +902,7 @@ sudo -u groupguard PYTHONPATH=/opt/groupguard \
 - **时间显示**：机器人消息中显示北京时间（东八区），数据库和控制台存储/显示 UTC 时间。
 - **SQLite 单机限制**：适合中小型群组；大规模多实例部署建议改用 PostgreSQL 并调整数据库驱动。
 - **必关频道依赖机器人权限**：机器人必须是频道管理员，否则无法查询成员关注状态。
-- **Telegram 小程序验证需要公网 HTTPS**：开启 `webapp`/`hybrid` 验证模式后，`verification_webapp_url` 必须是对 Telegram 服务器可访问的 HTTPS 地址，并在 [@BotFather](https://t.me/BotFather) 中注册为该机器人的 WebApp 域；用户点击“点击验证”后才会打开小程序完成图片滑块。若控制台前面套了 Cloudflare 等带托管挑战的代理，需确保挑战不拦截 Telegram 对小程序页面的抓取，否则小程序无法加载；此时请保留图片验证码模式或改用不带挑战的 HTTPS 域名。
+- **外部验证页需公网 HTTPS**：开启 `webapp`/`hybrid` 验证模式后，`verification_webapp_url` 必须是对 Telegram 用户浏览器直接可访问的 HTTPS 地址，用户点击「点击验证」后在内置浏览器打开并完成图片滑块。若控制台前面套了 Cloudflare 等带托管挑战的代理，需确保挑战不拦截验证页，否则用户无法打开；此时请保留图片验证码模式或改用不带挑战的 HTTPS 域名。此验证页不依赖 Telegram 小程序，无需在 @BotFather 注册 WebApp 域。
 
 ---
 

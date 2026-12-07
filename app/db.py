@@ -107,6 +107,7 @@ def _upgrade_sqlite_schema(conn) -> None:  # type: ignore[no-untyped-def]
             "message_chat_id": "BIGINT",
             "webapp_expected_hash": "VARCHAR(128)",
             "webapp_data": "TEXT",
+            "webapp_gap_x": "INTEGER",
         },
         "console_users": {
             "token_value": "VARCHAR(128)",

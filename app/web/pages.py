@@ -15,9 +15,11 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     JSONResponse,
     RedirectResponse,
+    Response,
 )
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, func, or_, select
@@ -765,6 +767,13 @@ async def _telegram_call(
     return data.get("result") or {}
 
 
+async def _telegram_request(method: str, payload: dict[str, Any]) -> None:
+    """向 Telegram Bot API 发送 POST，供 H5 验证页在服务端执行限制解除等操作。"""
+    token = get_config().bot.token
+    async with httpx.AsyncClient(timeout=15) as client:
+        await client.post(f"https://api.telegram.org/bot{token}/{method}", json=payload)
+
+
 _MUTE_PERMISSIONS: dict[str, bool] = {
     "can_send_messages": False,
     "can_send_audios": False,
@@ -1475,16 +1484,20 @@ async def save_group_settings(
     return _redirect(f"/groups/{group.id}", msg="群设置已保存", tab=tab)
 
 
-@router.get("/api/webapp/challenge", response_class=JSONResponse)
-async def webapp_challenge_api(
+@router.get("/verify", response_class=HTMLResponse)
+async def webapp_verify_page() -> HTMLResponse:
+    """外部 H5 滑块验证页。用户点机器人按钮后在内置浏览器打开。"""
+    return FileResponse(
+        Path(__file__).resolve().parent / "static" / "webapp" / "verify.html",
+    )
+
+
+@router.get("/api/webapp/puzzle")
+async def webapp_puzzle_api(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """小程序前端按 token 获取滑块验证挑战码。
-
-    不要求会话登录：token 本身即一次性秘密，仅在验证会话 pending 期间有效。
-    前端拿到 hash 后，用户完成滑块时把它作为 signature 通过 web_app_data 回传。
-    """
+    """按 token 返回滑块谜题图片（PNG）。前端用于显示缺口参考。"""
     token = str(request.query_params.get("token") or "").strip()
     if not token:
         raise HTTPException(status_code=400, detail="缺少 token")
@@ -1493,7 +1506,87 @@ async def webapp_challenge_api(
     )
     if verification is None or verification.status != "pending":
         raise HTTPException(status_code=404, detail="验证会话不存在或已失效")
-    return {"hash": verification.webapp_expected_hash or ""}
+    from app.bot import captcha
+
+    image, _gap_x = captcha.render_slider_puzzle(token)
+    return Response(content=image, media_type="image/png")
+
+
+@router.get("/api/webapp/verify", response_class=JSONResponse)
+async def webapp_verify_api(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """H5 滑块验证提交：比对滑块偏移与缺口坐标，一致则直接解除限制。"""
+    token = str(request.query_params.get("token") or "").strip()
+    offset_raw = str(request.query_params.get("offset") or "").strip()
+    if not token or not offset_raw:
+        raise HTTPException(status_code=400, detail="缺少参数")
+    try:
+        offset = int(offset_raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="offset 必须是整数")
+    verification = await session.scalar(
+        select(Verification).where(Verification.token == token)
+    )
+    if verification is None or verification.status != "pending":
+        raise HTTPException(status_code=404, detail="验证会话不存在或已失效")
+    group = await repo.get_group(session, verification.group_id)
+    if group is None:
+        raise HTTPException(status_code=404, detail="群组不存在")
+    if verification.created_at + timedelta(seconds=group.verify_timeout) < utcnow():
+        raise HTTPException(status_code=404, detail="验证会话已过期")
+    gap_x = verification.webapp_gap_x
+    if gap_x is None or abs(offset - gap_x) > 24:
+        verification.failed_attempts = (verification.failed_attempts or 0) + 1
+        await session.commit()
+        return {"ok": False, "detail": "滑块位置未对齐缺口，请重新拖动"}
+
+    verification.status = "passed"
+    verification.passed_at = utcnow()
+    member = await repo.ensure_member(
+        session,
+        group.id,
+        verification.user_id,
+        username="",
+        first_name="",
+    )
+    member.is_verified = True
+    member.verification_restricted = False
+    await session.commit()
+
+    unmount = {
+        "can_send_messages": True,
+        "can_send_audios": True,
+        "can_send_documents": True,
+        "can_send_photos": True,
+        "can_send_videos": True,
+        "can_send_video_notes": True,
+        "can_send_voice_notes": True,
+        "can_send_polls": True,
+        "can_send_other_messages": True,
+        "can_add_web_page_previews": True,
+        "can_react_to_messages": True,
+    }
+    await _telegram_request(
+        "restrictChatMember",
+        {"chat_id": group.id, "user_id": verification.user_id, "permissions": unmount},
+    )
+    await _telegram_request(
+        "sendMessage",
+        {
+            "chat_id": group.id,
+            "text": f"✅ <a href='tg://user?id={verification.user_id}'>{verification.user_id}</a> 完成滑块验证，欢迎加入！",
+            "parse_mode": "HTML",
+        },
+    )
+    if verification.message_id and verification.message_chat_id:
+        await _telegram_request(
+            "deleteMessage",
+            {"chat_id": verification.message_chat_id, "message_id": verification.message_id},
+        )
+    await repo.add_log(session, group.id, None, "verify_passed", verification.user_id, "slider")
+    return {"ok": True}
 
 
 @router.post("/groups/{group_id}/admins/add")

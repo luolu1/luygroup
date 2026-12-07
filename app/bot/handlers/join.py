@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import json
 import secrets
 import time
 from datetime import timedelta
@@ -179,23 +178,24 @@ async def _send_verify_prompt(
 ) -> tuple[int, int] | None:
     code = captcha.captcha_code(token)
     options = captcha.captcha_options(token)
-    image = captcha.render_captcha(code)
 
     group_title = (group.title or "本群")[:64]
     lines = [
         f"🛡 {user.mention_html()}，欢迎加入 <b>{escape(group_title)}</b>！",
     ]
+    use_slider = verification_mode in {"webapp", "hybrid"} and bool(webapp_url)
     if verification_mode == "image":
         lines.append(
             f"\n请阅读图片中的 {len(code)} 位验证码，点击下方对应按钮。每个验证码仅可尝试一次，选错后会立即更换。"
         )
     elif verification_mode == "webapp":
         lines.append(
-            f"\n请点击下方按钮打开小程序，完成图片滑块验证后即可入群。每个验证会话仅可提交一次。"
+            "\n请点击下方按钮打开验证页，把滑块拖到图片缺口处，完成图片滑块验证后即可入群。"
+            " 每个验证会话仅可提交一次。"
         )
     else:  # hybrid
         lines.append(
-            f"\n请阅读图片中的 {len(code)} 位验证码并点击对应按钮，或点击下方按钮打开小程序完成滑块验证。"
+            f"\n请阅读图片中的 {len(code)} 位验证码并点击对应按钮，或点击下方按钮打开验证页完成滑块验证。"
             " 每个验证码仅可尝试一次，选错后会立即更换。"
         )
     if channels:
@@ -228,31 +228,25 @@ async def _send_verify_prompt(
         for channel in channels
     ]
     try:
-        use_webapp = verification_mode in {"webapp", "hybrid"} and bool(webapp_url)
-        if use_webapp:
-            reply_markup = keyboards.verification_mode_kb(
-                token, links, options,
-                mode=verification_mode, webapp_url=webapp_url,
+        reply_markup = keyboards.verification_mode_kb(
+            token, links, options,
+            mode=verification_mode, webapp_url=webapp_url,
+        )
+        if use_slider:
+            slider_image, _gap_x = captcha.render_slider_puzzle(token)
+            sent = await bot.send_photo(
+                user.id,
+                BufferedInputFile(slider_image, filename="groupguard-slider.png"),
+                caption=caption,
+                reply_markup=reply_markup,
             )
-            if verification_mode == "hybrid":
-                sent = await bot.send_photo(
-                    user.id,
-                    BufferedInputFile(image, filename="groupguard-captcha.png"),
-                    caption=caption,
-                    reply_markup=reply_markup,
-                )
-            else:
-                sent = await bot.send_message(
-                    user.id,
-                    caption,
-                    reply_markup=reply_markup,
-                )
         else:
+            image = captcha.render_captcha(code)
             sent = await bot.send_photo(
                 user.id,
                 BufferedInputFile(image, filename="groupguard-captcha.png"),
                 caption=caption,
-                reply_markup=keyboards.verification_kb(token, links, options),
+                reply_markup=reply_markup,
             )
         return sent.message_id, user.id
     except TelegramAPIError:
@@ -291,6 +285,8 @@ async def send_private_verification(bot: Bot, token: str) -> bool:
             verification.token,
             await _group_channels(session, group.id),
             missing,
+            verification_mode=group.verification_mode,
+            webapp_url=group.verification_webapp_url,
         )
         if not sent:
             return False
@@ -353,9 +349,11 @@ async def _start_verification(
     for item in old:
         item.status = "expired"
     token = secrets.token_urlsafe(18)
-    webapp_hash = ""
+    gap_x = None
     if group.verification_mode in {"webapp", "hybrid"} and group.verification_webapp_url:
-        webapp_hash = captcha.webapp_challenge(token, user.id, group.id)
+        # render_slider_puzzle 是基于 token 的确定性生成，_send_verify_prompt
+        # 会用同一份 token 复现同一张谜题图；此处只保留缺口坐标用于校验。
+        _, gap_x = captcha.render_slider_puzzle(token)
     verification = Verification(
         group_id=group.id,
         user_id=user.id,
@@ -363,7 +361,7 @@ async def _start_verification(
         status="pending",
         created_at=created_at,
         failed_attempts=failed_attempts,
-        webapp_expected_hash=webapp_hash or None,
+        webapp_gap_x=gap_x,
     )
     session.add(verification)
     await session.flush()
@@ -1055,116 +1053,23 @@ async def on_verify_new(callback: CallbackQuery, bot: Bot) -> None:
             await _answer(callback, "新验证码发送失败，请发送 /verify 重新获取。", show_alert=True)
 
 
-@router.message(F.web_app_data)
-async def on_webapp_data(message: Message, bot: Bot) -> None:
-    """Telegram 小程序滑块验证提交。
 
-    前端完成滑块后通过 ``web_app_data`` 把 {token, signature} 回传；
-    机器人把 signature 与本地预期挑战码比对，一致则标记通过并解除限制。
-    """
-    if not message.from_user or message.chat.type != "private":
-        return
-    try:
-        payload = json.loads(message.web_app_data.data or "{}")
-    except (ValueError, TypeError):
-        await message.reply("验证数据无效。")
-        return
-    token = str(payload.get("token", ""))
-    signature = str(payload.get("signature", ""))
-    if not token or not signature:
-        await message.reply("验证数据不完整。")
-        return
 
-    answer_text = ""
-    async with session_scope() as session:
-        verification = await session.scalar(
-            select(Verification).where(Verification.token == token)
-        )
-        if verification is None:
-            answer_text = "验证信息不存在或已失效。"
-        elif message.from_user.id != verification.user_id:
-            answer_text = "这不是你的验证会话。"
-        elif verification.status != "pending":
-            answer_text = "该验证已处理。"
-        else:
-            group = await repo.get_group(session, verification.group_id)
-            if group is None:
-                answer_text = "群组信息不存在。"
-            elif verification.created_at + timedelta(seconds=group.verify_timeout) < utcnow():
-                answer_text = "验证已过期，请重新入群获取新验证。"
-            else:
-                advanced_join = await group_feature_allowed(
-                    session, group.id, "verify_advanced"
-                )
-                if advanced_join and group.require_username and not message.from_user.username:
-                    answer_text = "请先在 Telegram 设置用户名后再验证。"
-                else:
-                    missing = await missing_channels(bot, group.id, message.from_user.id)
-                    if missing:
-                        names = "、".join(_channel_label(channel) for channel in missing)
-                        answer_text = f"还未关注：{names}"
-                    elif signature != (verification.webapp_expected_hash or ""):
-                        verification.failed_attempts = (verification.failed_attempts or 0) + 1
-                        verification.webapp_data = message.web_app_data.data
-                        await session.flush()
-                        answer_text = "滑块验证未通过，请重新打开小程序完成验证。"
-                    else:
-                        verification.status = "passed"
-                        verification.passed_at = utcnow()
-                        verification.webapp_data = message.web_app_data.data
-                        member = await repo.ensure_member(
-                            session,
-                            group.id,
-                            message.from_user.id,
-                            username=message.from_user.username or "",
-                            first_name=message.from_user.first_name or "",
-                        )
-                        member.is_verified = True
-                        member.verification_restricted = False
-                        target = helpers.Target(
-                            message.from_user.id,
-                            message.from_user.first_name or "",
-                            message.from_user.username or "",
-                        )
-                        stayed_muted = bool(member.mute_on_rejoin)
-                        if stayed_muted:
-                            applied = await helpers.apply_rejoin_mute(
-                                bot, session, group, target
-                            )
-                            if applied:
-                                await _announce_rejoin_mute(bot, group, message.from_user)
-                            answer_text = (
-                                "✅ 验证通过。你此前曾被移出，当前保持禁言，请联系管理员解除。"
-                                if applied
-                                else "✅ 验证通过，但自动禁言失败，请联系管理员处理。"
-                            )
-                        else:
-                            if not member.mute_on_rejoin:
-                                try:
-                                    await helpers.unmute_user(
-                                        bot, session, group, target, admin_id=None
-                                    )
-                                except TelegramAPIError:
-                                    pass
-                            answer_text = "✅ 验证通过，欢迎加入！"
-                        await repo.add_log(
-                            session, group.id, None, "verify_passed", message.from_user.id, "webapp"
-                        )
-                        await send_welcome(bot, group, message.from_user, session)
-                        if verification.message_id and verification.message_chat_id:
-                            if not await helpers.delete_message_safe(
-                                bot, int(verification.message_chat_id), int(verification.message_id)
-                            ):
-                                log.debug(
-                                    "could not delete webapp verification prompt "
-                                    "group=%s message=%s",
-                                    group.id,
-                                    verification.message_id,
-                                )
-    try:
-        await bot.send_message(message.chat.id, answer_text)
-    except TelegramAPIError:
-        pass
+
+async def _mark_slider_passed(session, verification, group) -> None:
+    """把滑块验证标记为通过，并解除该用户在群组内的限制。"""
+    verification.status = "passed"
+    verification.passed_at = utcnow()
+    member = await repo.ensure_member(
+        session,
+        group.id,
+        verification.user_id,
+        username="",
+        first_name="",
+    )
+    member.is_verified = True
+    member.verification_restricted = False
+    await session.commit()
 
 
 @router.message(Command("verify"))

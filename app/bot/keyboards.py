@@ -1,7 +1,7 @@
 """Inline keyboards used by the bot."""
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 
@@ -62,12 +62,12 @@ def verification_private_kb(url: str) -> InlineKeyboardMarkup:
 
 
 def verification_webapp_kb(token: str, webapp_url: str) -> InlineKeyboardMarkup:
-    """点击后打开 Telegram 小程序，完成图片滑块验证。"""
+    """点击后打开外部验证页（H5 滑块），完成图片滑块验证。"""
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(
             text="🔐 点击验证",
-            web_app=WebAppInfo(url=f"{webapp_url}?token={token}"),
+            url=f"{webapp_url}?token={token}",
         )
     )
     builder.row(InlineKeyboardButton(text="🔄 换一张", callback_data=f"verifynew:{token}"))
@@ -85,8 +85,8 @@ def verification_mode_kb(
     """按验证模式组装键盘。
 
     - image：仅图片验证码选项（现有行为）
-    - webapp：仅小程序滑块按钮
-    - hybrid：图片码与小程序按钮并存，用户二选一
+    - webapp：仅外部验证页滑块按钮
+    - hybrid：图片码与外部验证页按钮并存，用户二选一
     """
     builder = InlineKeyboardBuilder()
     for title, link in channels:
@@ -107,8 +107,8 @@ def verification_mode_kb(
     if mode in {"webapp", "hybrid"} and webapp_url:
         builder.row(
             InlineKeyboardButton(
-                text="🔐 用小程序验证",
-                web_app=WebAppInfo(url=f"{webapp_url}?token={token}"),
+                text="🔐 点击验证",
+                url=f"{webapp_url}?token={token}",
             )
         )
 
