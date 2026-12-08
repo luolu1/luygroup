@@ -321,8 +321,9 @@ async def _ensure_channel_meta(bot: Bot, session, channel: RequiredChannel) -> N
             pass
     if not channel.invite_link:
         try:
-            link = await bot.export_chat_invite_link(channel.channel_id)
-            channel.invite_link = link.invite_link
+            channel.invite_link = str(
+                await bot.export_chat_invite_link(channel.channel_id)
+            )
         except TelegramAPIError:
             pass
 
