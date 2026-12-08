@@ -1494,6 +1494,59 @@ try:
             r.text[:400],
         )
 
+        r = client.get("/groups")
+        check(
+            "groups page offers delete button",
+            f'action="/groups/-100777/delete"' in r.text and "删除" in r.text,
+            r.text[:400],
+        )
+
+        con = connect()
+        con.execute(
+            "INSERT INTO members (group_id, user_id, username, first_name, points) "
+            "VALUES (-100777, 888, 'deluser', '待删用户', 10)"
+        )
+        con.execute(
+            "INSERT INTO warnings (group_id, user_id, code, reason, active) "
+            "VALUES (-100777, 888, 'DEL001', '删除测试', 1)"
+        )
+        con.execute(
+            "INSERT INTO required_channels (group_id, channel_id, title) "
+            "VALUES (-100777, -100999, '删除频道')"
+        )
+        con.commit()
+
+        r = client.post("/groups/-100777/delete", follow_redirects=False)
+        check(
+            "group delete redirects to list",
+            r.status_code == 303 and r.headers["location"].startswith("/groups"),
+            f"{r.status_code} {r.headers.get('location', '')}",
+        )
+        con = connect()
+        group_gone = con.execute(
+            "SELECT COUNT(*) FROM groups WHERE id=-100777"
+        ).fetchone()[0]
+        members_gone = con.execute(
+            "SELECT COUNT(*) FROM members WHERE group_id=-100777"
+        ).fetchone()[0]
+        warnings_gone = con.execute(
+            "SELECT COUNT(*) FROM warnings WHERE group_id=-100777"
+        ).fetchone()[0]
+        channels_gone = con.execute(
+            "SELECT COUNT(*) FROM required_channels WHERE group_id=-100777"
+        ).fetchone()[0]
+        access_gone = con.execute(
+            "SELECT COUNT(*) FROM console_group_access WHERE group_id=-100777"
+        ).fetchone()[0]
+        check(
+            "group delete cascades all data",
+            group_gone == 0 and members_gone == 0 and warnings_gone == 0
+            and channels_gone == 0 and access_gone == 0,
+            f"g={group_gone} m={members_gone} w={warnings_gone} c={channels_gone} a={access_gone}",
+        )
+        r = client.get("/groups?q=手动添加")
+        check("deleted group no longer listed", "手动添加群" not in r.text, r.text[:300])
+
         r = client.get("/logout", follow_redirects=False)
         check(
             "logout GET rejected",

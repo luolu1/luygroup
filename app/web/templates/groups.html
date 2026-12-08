@@ -62,7 +62,13 @@
             {% if g.verify_enabled %}<span class="badge warn">验证</span>{% endif %}
           </td>
           <td class="faint nowrap">{{ g.updated_at|dt }}</td>
-          <td><a class="btn ghost sm" href="/groups/{{ g.id }}">设置</a></td>
+          <td class="nowrap">
+            <a class="btn ghost sm" href="/groups/{{ g.id }}">设置</a>
+            <form method="post" action="/groups/{{ g.id }}/delete" style="display:inline"
+                  data-confirm="确定彻底删除群组「{{ g.title or g.id }}」？该群全部成员、警告、关键词、验证、积分、抽奖、竞拍等数据都会被删除，且不可恢复。">
+              <button type="submit" class="btn ghost sm danger">删除</button>
+            </form>
+          </td>
         </tr>
       {% endfor %}
       </tbody>

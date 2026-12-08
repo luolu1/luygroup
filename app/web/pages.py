@@ -44,24 +44,34 @@ from ..models import (
     AIProvider,
     AIUsage,
     Auction,
+    AuctionBid,
+    AuctionReminder,
     CrossLink,
     ConsoleUser,
     ConsoleGroupAccess,
+    DailyCheckin,
     GlobalBlacklist,
     Group,
     GroupDailyStat,
+    InviteCode,
     Keyword,
     KeywordHit,
     Lottery,
     LotteryEntry,
+    LotteryQualification,
     LotteryWinner,
     Member,
+    MemberDailyStat,
     PaymentOrder,
+    PendingAction,
+    PointsTransaction,
     RedPacket,
+    RedPacketClaim,
     Report,
     ReportLink,
     RequiredChannel,
     ShopItem,
+    ShopOrder,
     Subscription,
     SubscriptionPlan,
     Verification,
@@ -2201,6 +2211,74 @@ async def delete_channel(
         await session.delete(entry)
         await repo.add_log(session, group_id, admin_id, "web_channel_del", entry.channel_id, "")
     return _redirect(f"/groups/{group_id}", msg="必关频道已删除", tab="channels")
+
+
+_GROUP_DIRECT_TABLES: tuple[type, ...] = (
+    MemberDailyStat,
+    Member,
+    Warning,
+    Whitelist,
+    Keyword,
+    KeywordHit,
+    Admin,
+    AdminLog,
+    AIUsage,
+    AIEvent,
+    Verification,
+    RequiredChannel,
+    InviteCode,
+    CrossLink,
+    ReportLink,
+    Report,
+    PointsTransaction,
+    DailyCheckin,
+    ShopItem,
+    ShopOrder,
+    RedPacket,
+    Lottery,
+    GroupDailyStat,
+    PendingAction,
+    Auction,
+    ConsoleGroupAccess,
+)
+
+_GROUP_INDIRECT_TABLES: tuple[tuple[type, type], ...] = (
+    (RedPacket, RedPacketClaim, "red_packet_id"),
+    (Lottery, LotteryEntry, "lottery_id"),
+    (Lottery, LotteryWinner, "lottery_id"),
+    (Lottery, LotteryQualification, "lottery_id"),
+    (Auction, AuctionBid, "auction_id"),
+    (Auction, AuctionReminder, "auction_id"),
+)
+
+
+@router.post("/groups/{group_id}/delete")
+async def delete_group(
+    group_id: int,
+    request: Request,
+    admin_id: int = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+):
+    """彻底删除群组及其全部关联数据。
+
+    级联清理 26 张直接关联表（members、warnings、keywords、verifications、
+    积分、商城、红包、抽奖、竞拍、统计、日志等）与 6 张通过
+    red_packet/lottery/auction 间接关联的子表，最后删除 groups 行本身。
+    操作不可恢复，前端已配二次确认。
+    """
+    group = await _group_or_404(session, group_id)
+    await _require_group_access(session, request, group)
+
+    for parent, child, fk in _GROUP_INDIRECT_TABLES:
+        parent_ids = select(parent.id).where(parent.group_id == group.id)
+        await session.execute(delete(child).where(child.__table__.c[fk].in_(parent_ids)))
+
+    for model in _GROUP_DIRECT_TABLES:
+        await session.execute(delete(model).where(model.group_id == group.id))
+
+    await session.delete(group)
+    await session.commit()
+    return _redirect("/groups", msg=f"群组「{group.title or group.id}」及其全部数据已删除")
 
 
 @router.post("/groups/{group_id}/crosslinks/add")
