@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>群组 · luygroup</title>
+<style>
+body{font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:#12151b;color:#e2e6ee;margin:0;padding:24px}
+h1{font-size:22px}
+.card{background:#1a1e26;border:1px solid #2a2f3a;border-radius:12px;padding:20px;margin-bottom:16px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #262b36;font-size:14px}
+th{color:#8b93a7;font-weight:600}
+a{color:#6ea8ff;text-decoration:none}
+.btn{display:inline-block;padding:8px 14px;border-radius:8px;border:1px solid #2a2f3a;background:#222834;color:#cdd6e4;cursor:pointer;font-size:13px}
+.btn.danger{border-color:#c93a4a;color:#ff8b9d}
+.faint{color:#6b7386}.mono{font-family:monospace}.small{font-size:12px}.num{text-align:right}
+.nowrap{white-space:nowrap}
+form{display:inline}
+</style>
+</head>
+<body>
+<h1>🛡 群组管理</h1>
+<div class="card">
+<table>
+<thead><tr><th>群组</th><th class="num">成员</th><th class="num">消息</th><th>功能</th><th>操作</th></tr></thead>
+<tbody>
+{rows}
+</tbody>
+</table>
+</div>
+<div class="card"><span class="faint small">提示：把机器人拉进群并设为管理员后，群组会自动登记。</span></div>
+</body>
+</html>
