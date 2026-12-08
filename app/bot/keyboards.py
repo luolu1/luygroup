@@ -41,7 +41,7 @@ def verification_kb(
     builder = InlineKeyboardBuilder()
     for title, link in channels:
         if link:
-            builder.row(InlineKeyboardButton(text=f"📢 {title}", url=link))
+            builder.row(InlineKeyboardButton(text=f"❌ 点击关注频道：{title}", url=link))
     for index in range(0, len(options), 2):
         buttons = [
             InlineKeyboardButton(
@@ -91,7 +91,7 @@ def verification_mode_kb(
     builder = InlineKeyboardBuilder()
     for title, link in channels:
         if link:
-            builder.row(InlineKeyboardButton(text=f"📢 {title}", url=link))
+            builder.row(InlineKeyboardButton(text=f"❌ 点击关注频道：{title}", url=link))
 
     if mode in {"image", "hybrid"}:
         for index in range(0, len(options), 2):

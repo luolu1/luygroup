@@ -198,18 +198,23 @@ async def _send_verify_prompt(
             f"\n请阅读图片中的 {len(code)} 位验证码并点击对应按钮，或点击下方按钮打开验证页完成滑块验证。"
             " 每个验证码仅可尝试一次，选错后会立即更换。"
         )
+    missing_ids = {channel.channel_id for channel in missing}
     if channels:
-        missing_ids = {channel.channel_id for channel in missing}
-        labels = []
-        for channel in channels[:5]:
-            flag = "❌" if channel.channel_id in missing_ids else "✅"
-            label = _channel_label(channel)
-            if len(label) > 30:
-                label = label[:30] + "…"
-            labels.append(f"{flag} {escape(label)}")
-        if len(channels) > 5:
-            labels.append("…")
-        lines.append("\n📢 必关频道：" + "、".join(labels))
+        if missing:
+            labels = []
+            for channel in channels[:5]:
+                if channel.channel_id not in missing_ids:
+                    continue
+                label = _channel_label(channel)
+                if len(label) > 30:
+                    label = label[:30] + "…"
+                labels.append(escape(label))
+            if labels:
+                lines.append(
+                    "\n📢 <b>请先点击下方按钮关注必关频道，再完成验证：</b>\n· " + "\n· ".join(labels)
+                )
+        else:
+            lines.append("\n✅ 必关频道已全部关注。")
     wants_username = group.require_username if require_username is None else require_username
     if wants_username and not user.username:
         lines.append("\n⚠️ 你还没有设置用户名，请先在 Telegram 设置 @username。")
@@ -226,6 +231,7 @@ async def _send_verify_prompt(
             or (f"https://t.me/{channel.username}" if channel.username else ""),
         )
         for channel in channels
+        if channel.channel_id in missing_ids
     ]
     try:
         reply_markup = keyboards.verification_mode_kb(
@@ -298,6 +304,29 @@ def _channel_label(channel: RequiredChannel) -> str:
     return channel.title or channel.username or str(channel.channel_id)
 
 
+async def _ensure_channel_meta(bot: Bot, session, channel: RequiredChannel) -> None:
+    """补全频道标题与邀请链接，让验证消息能生成可点击的关注按钮。
+
+    私有频道没有 username，若添加时未填邀请链接，验证消息上无法出现跳转
+    按钮。机器人在频道内且是管理员时，可自动导出邀请链接并回填数据库。
+    """
+    if channel.title and channel.invite_link:
+        return
+    if not channel.title:
+        try:
+            chat = await bot.get_chat(channel.channel_id)
+            if chat.title:
+                channel.title = chat.title
+        except TelegramAPIError:
+            pass
+    if not channel.invite_link:
+        try:
+            link = await bot.export_chat_invite_link(channel.channel_id)
+            channel.invite_link = link.invite_link
+        except TelegramAPIError:
+            pass
+
+
 async def _start_verification(
     bot: Bot,
     session,
@@ -366,6 +395,8 @@ async def _start_verification(
     session.add(verification)
     await session.flush()
     channels = await _group_channels(session, group.id)
+    for channel in channels:
+        await _ensure_channel_meta(bot, session, channel)
     advanced_join = await group_feature_allowed(session, group.id, "verify_advanced")
     sent = await _send_verify_prompt(
         bot,
@@ -918,7 +949,11 @@ async def on_verify(callback: CallbackQuery, bot: Bot) -> None:
         missing = await missing_channels(bot, group.id, callback.from_user.id)
         if missing:
             names = "、".join(_channel_label(channel) for channel in missing)
-            await _answer(callback, f"还未关注：{names}", show_alert=True)
+            await _answer(
+                callback,
+                f"还未关注必关频道：{names}。请先点击消息中的「点击关注频道」按钮关注后再验证。",
+                show_alert=True,
+            )
             return
         advanced_join = await group_feature_allowed(
             session, group.id, "verify_advanced"
