@@ -36,6 +36,45 @@ from .. import helpers, keyboards
 router = Router(name="commands")
 
 
+@router.message(F.chat.type == "private", F.forward_origin)
+async def on_forwarded_channel(message: Message, bot: Bot) -> None:
+    """私聊转发频道消息时，识别原频道并返回频道 ID 与信息。
+
+    这是获取任意频道 ID（含机器人不在的频道）最简单的方式：
+    用户在频道里随便转发一条消息给机器人即可。
+    """
+    origin = message.forward_origin
+    chat = None
+    if getattr(origin, "chat", None) is not None:
+        chat = origin.chat
+    elif getattr(origin, "sender_chat", None) is not None:
+        chat = origin.sender_chat
+
+    if chat is None or chat.type != "channel":
+        if chat is not None:
+            await message.reply(
+                f"转发来源不是频道（类型：{chat.type}）。\n"
+                "如需获取频道 ID，请转发频道里的任意一条消息给我。"
+            )
+        return
+
+    lines = [
+        "📢 <b>频道信息</b>",
+        f"标题：{escape(chat.title or '')}",
+        f"频道 ID：<code>{chat.id}</code>",
+    ]
+    if chat.username:
+        lines.append(f"用户名：@{escape(chat.username)}")
+        lines.append(f"链接：https://t.me/{escape(chat.username)}")
+    else:
+        lines.append("（私有频道，无公开用户名）")
+    lines.append(
+        f"\n使用方法：在控制台「必关频道」的频道 ID 栏填 <code>{chat.id}</code>，"
+        "或在群里发送 /addchannel " + (f"{chat.id}" if not chat.username else f"@{chat.username}")
+    )
+    await message.reply("\n".join(lines))
+
+
 PRIVATE_MENU_TEXT = (
     "🛡 <b>luygroup · 私聊菜单</b>\n"
     "/start —— 快速开始\n"
