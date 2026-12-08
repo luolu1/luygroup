@@ -942,6 +942,14 @@ async def cmd_addchannel(message: Message, bot: Bot) -> None:
             return
         raw = args[0]
         link = args[1] if len(args) > 1 and args[1].startswith(("http://", "https://")) else ""
+        # 私有频道邀请链接（t.me/+...）无法通过 getChat 解析，需直接填数字频道 ID
+        if "/+" in raw or "/joinchat/" in raw:
+            await _reply_error(
+                message,
+                "私有频道链接无法自动解析，请直接填写数字频道 ID（如 -1001234567890），"
+                " 或使用 /addchannel -1001234567890",
+            )
+            return
         try:
             chat = await _resolve_chat(bot, raw)
         except TelegramAPIError as exc:

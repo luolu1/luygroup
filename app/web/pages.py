@@ -2158,6 +2158,14 @@ async def add_channel(
     invite_link = _text(form, "invite_link", 512)
 
     if channel_link and not channel_id:
+        # 私有频道的邀请链接（t.me/+...）无法通过 getChat 解析，
+        # 只能填数字频道 ID。公开频道链接（t.me/username）可自动解析。
+        if "/+" in channel_link or "/joinchat/" in channel_link:
+            return _redirect(
+                f"/groups/{group.id}",
+                err="私有频道链接无法自动解析，请直接填写频道 ID（数字，如 -1001234567890）",
+                tab="channels",
+            )
         identifier = channel_link
         if identifier.startswith("@"):
             identifier = identifier[1:]
@@ -2177,7 +2185,11 @@ async def add_channel(
         try:
             chat = await _telegram_call("getChat", {"chat_id": identifier})
         except ValueError as exc:
-            return _redirect(f"/groups/{group.id}", err=f"无法解析频道链接：{exc}", tab="channels")
+            return _redirect(
+                f"/groups/{group.id}",
+                err=f"无法解析频道链接：{exc}. 若是私有频道，请直接填写数字频道 ID",
+                tab="channels",
+            )
         chat_id_val = int(chat.get("id"))
         channel_id = chat_id_val
         if not title:
