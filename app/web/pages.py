@@ -2176,10 +2176,11 @@ async def add_channel(
         try:
             chat = await _telegram_call("getChat", {"chat_id": identifier})
         except ValueError as exc:
+            bot_username = get_config().bot.username or "机器人"
             return _redirect(
                 f"/groups/{group.id}",
-                err=f"无法解析频道链接：{exc}。公开频道需先把机器人拉入频道；"
-                "私有频道请直接填写数字频道 ID。",
+                err=f"无法解析频道链接：{exc}。请先把 @{bot_username} 添加为该频道的管理员，"
+                "再重新提交；私有频道也可直接填写数字频道 ID。",
                 tab="channels",
             )
         chat_id_val = int(chat.get("id"))
