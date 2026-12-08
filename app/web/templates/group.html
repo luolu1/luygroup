@@ -913,26 +913,22 @@
     <form method="post" action="/groups/{{ gid }}/channels/add">
       <div class="form-grid">
         <div class="field">
-          <label for="channel_id">频道 ID（可选）</label>
-          <input id="channel_id" name="channel_id" type="text" inputmode="numeric" placeholder="-1001234567890">
-          <div class="hint">机器人需是频道管理员才能校验订阅状态。</div>
+          <label for="channel_id">频道 ID</label>
+          <input id="channel_id" name="channel_id" type="text" inputmode="numeric" required placeholder="-1001234567890">
+          <div class="hint">获取方式：转发频道里的任意一条消息给机器人私聊，机器人会回复频道 ID。标题、邀请链接会在新成员触发验证时自动补全。</div>
         </div>
         <div class="field">
-          <label for="channel_link">频道链接（可选）</label>
-          <input id="channel_link" name="channel_link" type="text" maxlength="512" placeholder="https://t.me/channelname">
-          <div class="hint">填公开频道链接自动获取 ID；私有频道请填频道 ID。</div>
-        </div>
-        <div class="field">
-          <label for="title">展示名称</label>
+          <label for="title">展示名称（可选）</label>
           <input id="title" name="title" type="text" maxlength="255" placeholder="例如：官方公告">
         </div>
         <div class="field">
-          <label for="username">频道用户名</label>
+          <label for="username">频道用户名（可选）</label>
           <input id="username" name="username" type="text" maxlength="255" placeholder="不带 @">
         </div>
         <div class="field">
-          <label for="invite_link">邀请链接</label>
+          <label for="invite_link">邀请链接（可选）</label>
           <input id="invite_link" name="invite_link" type="text" maxlength="512" placeholder="https://t.me/+...">
+          <div class="hint">留空时机器人会自动导出邀请链接（需为频道管理员）。</div>
         </div>
       </div>
       <div class="form-actions"><button type="submit">保存频道</button></div>

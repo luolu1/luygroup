@@ -25,7 +25,6 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..bot.helpers import parse_channel_link
 from ..config import get_config
 from ..db import get_session
 from ..entitlements import (
@@ -2153,47 +2152,16 @@ async def add_channel(
     await _require_group_access(session, request, group)
     form = await request.form()
     channel_id = _optional_int(form, "channel_id")
-    channel_link = str(form.get("channel_link") or "").strip()
+    if not channel_id:
+        return _redirect(
+            f"/groups/{group.id}",
+            err="频道 ID 无效。获取方式：转发频道里的任意一条消息给机器人私聊，"
+            "机器人会回复频道 ID。",
+            tab="channels",
+        )
     username = _text(form, "username", 255).lstrip("@")
     title = _text(form, "title", 255)
     invite_link = _text(form, "invite_link", 512)
-
-    if channel_link and not channel_id:
-        identifier, kind = parse_channel_link(channel_link)
-        if kind == "invite":
-            return _redirect(
-                f"/groups/{group.id}",
-                err="私有频道邀请链接无法自动解析。请直接填写数字频道 ID"
-                "（如 -1001234567890）；机器人被拉入频道后会自动登记频道 ID。",
-                tab="channels",
-            )
-        if kind == "invalid":
-            return _redirect(
-                f"/groups/{group.id}",
-                err="无法识别的频道链接，请填 t.me 链接、@用户名或数字频道 ID。",
-                tab="channels",
-            )
-        try:
-            chat = await _telegram_call("getChat", {"chat_id": identifier})
-        except ValueError as exc:
-            bot_username = get_config().bot.username or "机器人"
-            return _redirect(
-                f"/groups/{group.id}",
-                err=f"无法解析频道链接：{exc}。请先把 @{bot_username} 添加为该频道的管理员，"
-                "再重新提交；私有频道也可直接填写数字频道 ID。",
-                tab="channels",
-            )
-        chat_id_val = int(chat.get("id"))
-        channel_id = chat_id_val
-        if not title:
-            title = str(chat.get("title") or "")
-        if not username:
-            username = str(chat.get("username") or "")
-        if not invite_link:
-            invite_link = str(chat.get("invite_link") or "")
-
-    if not channel_id:
-        return _redirect(f"/groups/{group.id}", err="频道 ID 无效", tab="channels")
     existing = await session.scalar(
         select(RequiredChannel).where(
             RequiredChannel.group_id == group.id,
