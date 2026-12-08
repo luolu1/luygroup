@@ -754,6 +754,62 @@ def parse_args(text: str | None) -> list[str]:
     return parts[1:] if parts and parts[0].startswith("/") else parts
 
 
+def parse_channel_link(link: str) -> tuple[str, str]:
+    """解析频道链接/用户名/ID，返回 (getChat 可用的标识符, 类型)。
+
+    类型：
+    - ``id``：数字频道 ID（t.me/c/ 内部链接已转换为 -100 前缀）
+    - ``username``：公开频道用户名
+    - ``invite``：私有邀请链接，getChat 无法解析
+    - ``invalid``：无法识别
+    """
+    from urllib.parse import urlparse
+
+    text = (link or "").strip()
+    if not text:
+        return "", "invalid"
+
+    if text.lstrip("-").isdigit():
+        return text, "id"
+
+    if text.startswith("@"):
+        return text[1:], "username"
+
+    if text.startswith(("http://", "https://")):
+        try:
+            path = urlparse(text).path.strip("/")
+        except ValueError:
+            return text, "username"
+        if not path:
+            return text, "invalid"
+        if path.startswith("+"):
+            return path[1:], "invite"
+        if path.startswith("joinchat/"):
+            return path.split("/", 1)[1], "invite"
+        if path.startswith("c/"):
+            raw = path.split("/", 1)[1]
+            if raw.lstrip("-").isdigit():
+                return f"-100{raw}", "id"
+            return "", "invalid"
+        return path, "username"
+
+    if "/" in text:
+        parts = [p for p in text.split("/") if p]
+        if len(parts) >= 2:
+            head = parts[0]
+            if head == "t.me" or head.endswith(".t.me"):
+                if parts[1].startswith("+"):
+                    return parts[1][1:], "invite"
+                if parts[1] == "joinchat" and len(parts) >= 3:
+                    return parts[2], "invite"
+                if parts[1] == "c" and len(parts) >= 3 and parts[2].lstrip("-").isdigit():
+                    return f"-100{parts[2]}", "id"
+                return parts[1], "username"
+        return text, "username"
+
+    return text, "username"
+
+
 async def bot_is_admin(bot: Bot, chat_id: int) -> bool:
     try:
         me = await bot.get_chat_member(chat_id, (await bot.me()).id)

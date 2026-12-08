@@ -25,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..bot.helpers import parse_channel_link
 from ..config import get_config
 from ..db import get_session
 from ..entitlements import (
@@ -2158,36 +2159,27 @@ async def add_channel(
     invite_link = _text(form, "invite_link", 512)
 
     if channel_link and not channel_id:
-        # 私有频道的邀请链接（t.me/+...）无法通过 getChat 解析，
-        # 只能填数字频道 ID。公开频道链接（t.me/username）可自动解析。
-        if "/+" in channel_link or "/joinchat/" in channel_link:
+        identifier, kind = parse_channel_link(channel_link)
+        if kind == "invite":
             return _redirect(
                 f"/groups/{group.id}",
-                err="私有频道链接无法自动解析，请直接填写频道 ID（数字，如 -1001234567890）",
+                err="私有频道邀请链接无法自动解析。请直接填写数字频道 ID"
+                "（如 -1001234567890）；机器人被拉入频道后会自动登记频道 ID。",
                 tab="channels",
             )
-        identifier = channel_link
-        if identifier.startswith("@"):
-            identifier = identifier[1:]
-        if identifier.startswith(("http://", "https://")):
-            try:
-                from urllib.parse import urlparse
-
-                path = urlparse(identifier).path.strip("/")
-                if path:
-                    identifier = path
-            except Exception:
-                pass
-        elif "/" in identifier:
-            candidate = identifier.split("/")[-1]
-            if candidate:
-                identifier = candidate
+        if kind == "invalid":
+            return _redirect(
+                f"/groups/{group.id}",
+                err="无法识别的频道链接，请填 t.me 链接、@用户名或数字频道 ID。",
+                tab="channels",
+            )
         try:
             chat = await _telegram_call("getChat", {"chat_id": identifier})
         except ValueError as exc:
             return _redirect(
                 f"/groups/{group.id}",
-                err=f"无法解析频道链接：{exc}. 若是私有频道，请直接填写数字频道 ID",
+                err=f"无法解析频道链接：{exc}。公开频道需先把机器人拉入频道；"
+                "私有频道请直接填写数字频道 ID。",
                 tab="channels",
             )
         chat_id_val = int(chat.get("id"))
