@@ -75,6 +75,25 @@ async fn expire_verifications(bot: &Bot, pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+async fn send_welcome(bot: &Bot, state: &BotState, group_id: i64, user: &User) {
+    let Some(group) = repo::get_group(&state.pool, group_id).await.ok().flatten() else {
+        return;
+    };
+    if !group.welcome_enabled.unwrap_or(true) {
+        return;
+    }
+    let template = group
+        .welcome_text
+        .clone()
+        .unwrap_or_else(|| "欢迎 {name} 加入 {group}！".to_owned());
+    let group_title = group.title.clone().unwrap_or_else(|| "本群".to_owned());
+    let text = template
+        .replace("{name}", &user.first_name)
+        .replace("{group}", &group_title)
+        .replace("{id}", &user.id.0.to_string());
+    let _ = bot.send_message(ChatId(group_id), text).await;
+}
+
 async fn handle_message(bot: Bot, msg: Message, state: BotState) -> Result<()> {
     if let Some(members) = msg.new_chat_members() {
         let me = bot.get_me().await?;
@@ -407,6 +426,7 @@ async fn handle_callback(bot: Bot, query: CallbackQuery, state: BotState) -> Res
             .await
             .context("lift restriction")?;
         let _ = bot.answer_callback_query(query.id).text("✅ 验证通过，欢迎加入！").await;
+        send_welcome(&bot, &state, group_id, &query.from).await;
         return Ok(());
     }
 
