@@ -45,14 +45,16 @@ async fn status(State(state): State<WebState>) -> impl IntoResponse {
 }
 
 pub fn router(pool: PgPool, config: AppConfig) -> Router {
+    let web_pool = pool.clone();
     let state = WebState { pool, config };
-    Router::new()
+    let api = Router::new()
         .route("/healthz", get(health))
         .route("/api/rust/status", get(status))
+        .with_state(state);
+    api.merge(lg_web::router(web_pool))
         .layer(TraceLayer::new_for_http())
         .layer(TimeoutLayer::with_status_code(
             http::StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(10),
         ))
-        .with_state(state)
 }

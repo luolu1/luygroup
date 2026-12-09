@@ -37,6 +37,7 @@ sha2 = "0.10"
 rand = "0.8"
 
 axum = { version = "0.8", features = ["macros"] }
+leptos = { version = "0.8", features = ["ssr"] }
 tower-http = { version = "0.6", features = ["trace", "timeout", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 teloxide = { version = "0.17", default-features = false, features = ["rustls", "macros", "ctrlc_handler"] }
