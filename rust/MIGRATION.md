@@ -1,0 +1,82 @@
+# luygroup 迁移到 Rust：范围与阶段清单
+
+本文件记录 Python → Rust 全量重写的盘点范围、模块映射与阶段划分，作为后续实现的基准。
+
+## 运行入口（Python 现状）
+
+| 入口 | 作用 |
+| --- | --- |
+| `run_bot.py` | 仅启动 Telegram Bot（aiogram 长轮询） |
+| `run_web.py` | 仅启动 FastAPI 控制台（uvicorn，默认 :8090） |
+| `app/main.py` | 同进程启动 Bot + Web |
+
+生产部署：`docker compose` 两个服务（`groupguard-bot`、`groupguard-web`），共享 `config.json` 与 `data/`（SQLite）。
+
+## 模块盘点（Python 行数）
+
+| Python 模块 | 行数 | Rust 目标 crate/module |
+| --- | --- | --- |
+| `app/bot/handlers/join.py` | 1233 | `bot::join`（进群验证、必关频道、欢迎） |
+| `app/bot/handlers/admin.py` | 1344 | `bot::admin`（管理命令、频道、设置） |
+| `app/bot/handlers/commands.py` | 1021 | `bot::commands`（菜单、/id、/console、转发识别） |
+| `app/bot/handlers/games_auction.py` | 914 | `bot::games::auction` |
+| `app/bot/handlers/games_lottery.py` | 724 | `bot::games::lottery` |
+| `app/bot/handlers/games_shared.py` | 572 | `bot::games::shared` |
+| `app/bot/handlers/moderation.py` | 496 | `bot::moderation`（反广告、刷屏、AI 检测） |
+| `app/bot/handlers/games_points.py` | 268 | `bot::games::points` |
+| `app/bot/handlers/games_redpacket.py` | 175 | `bot::games::redpacket` |
+| `app/bot/handlers/report.py` | 165 | `bot::report` |
+| `app/bot/handlers/ai_chat.py` | 131 | `bot::ai_chat` |
+| `app/services/ai.py` | 1074 | `core::ai`（OpenAI 兼容、chat/responses 双模式） |
+| `app/services/scheduler.py` | 703 | `app::scheduler`（超时验证、开奖、竞拍结算、红包退款） |
+| `app/services/ai_learning.py` | 369 | `core::ai_learning`（JSONL 学习数据） |
+| `app/services/repo.py` | 366 | `db::repo` |
+| `app/services/detect.py` | 303 | `core::detect`（本地广告规则） |
+| `app/services/auction_reminders.py` | 210 | `core::auction` |
+| `app/services/quota.py` | 190 | `db::quota` |
+| `app/services/lottery_rules.py` | 114 | `core::lottery` |
+| `app/web/pages.py` | 2398 | `web::pages`（Jinja2 → Leptos SSR） |
+| `app/web/pages_ai.py` / `pages_admin.py` / `pages_auth.py` | — | `web::pages_*` |
+| `app/web/main.py` | 143 | `web::server`（axum 中间件、CSRF、会话） |
+| `app/entitlements.py` | 395 | `core::entitlements`（角色/订阅/群绑定门禁） |
+| `app/models.py` | 846 | `db::models`（42 张表） |
+| `app/config.py` | 226 | `core::config`（Pydantic → serde） |
+| `app/db.py` | 481 | `db::pool` + `migrations` |
+
+## 数据表（42 张，PostgreSQL 目标）
+
+`account_ledger_entries, admin_logs, admins, ai_events, ai_providers, ai_usage,
+auction_bids, auction_reminders, auctions, console_group_access, console_users,
+cross_links, daily_checkins, global_blacklist, group_daily_stats, groups,
+invite_codes, keyword_hits, keywords, lotteries, lottery_entries,
+lottery_qualifications, lottery_winners, member_daily_stats, members,
+payment_channels, payment_orders, pending_actions, points_transactions,
+red_packet_claims, red_packets, report_links, reports, required_channels,
+shop_items, shop_orders, subscription_plans, subscriptions,
+user_notification_preferences, verifications, warnings, whitelist`
+
+DDL 来源：由 Python SQLAlchemy 模型编译为 PostgreSQL DDL（`migrations/0001_init.sql`），保证字段/索引/唯一约束一致。
+
+## 阶段划分
+
+| 阶段 | 内容 | 验收 |
+| --- | --- | --- |
+| P0 骨架 | workspace、配置、PG 连接、migrations、健康检查 | `cargo check` + `/healthz` 返回数据库 ok |
+| P1 数据层 | 42 表模型、核心查询（群组/成员/验证/警告/频道） | 单元测试读写 PG |
+| P2 Bot 核心 | teloxide 长轮询、进群验证、必关频道、反广告、命令 | 与 Python 行为一致的离线测试 |
+| P3 Web 控制台 | axum + Leptos SSR：登录、群组、设置、AI 接口 | 页面可渲染、表单可保存 |
+| P4 玩法 | 积分、商城、红包、抽奖、竞拍 | 状态机测试 |
+| P5 支付/订阅 | Epay 下单与回调、订阅购买 | 签名与幂等校验 |
+| P6 迁移切换 | SQLite → PG 数据导入、双跑对照、切流 | 关键行为 + 数据一致性校验 |
+
+## 数据兼容与切换
+
+- PostgreSQL 结构由现有模型生成，字段与索引一一对应。
+- 旧 SQLite 数据通过一次性导入脚本写入 PG（显式赋值所有列）。
+- 切换前 Python 服务与 Rust 服务不共用写库；Rust 在 PG 上独立验证，确认后一次性切换。
+- 生产入口仍为 8090；Bot 使用同一 Bot Token，切换时先停 Python 轮询再启 Rust，避免双轮询。
+
+## 前端方案
+
+- 采用 Leptos（SSR，axum 集成）替换 Jinja2 模板；现有页面结构与中文文案保留。
+- 首批实现登录、群组列表/详情、验证与频道设置，其余页面按阶段补齐。
