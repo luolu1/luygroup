@@ -234,6 +234,9 @@ async fn group_detail(
            <button type=\"submit\">保存设置</button>\
          </form>\
          <h2>必关频道</h2><ul>{channel_items}</ul>\
+         <p><a href=\"/groups/{group_id}/verifications\">验证记录</a> | \
+            <a href=\"/groups/{group_id}/warnings\">警告</a> | \
+            <a href=\"/groups/{group_id}/members\">成员</a></p>\
          <p><a href=\"/groups\">返回群组列表</a></p>\
          </body></html>",
         verify_checked = if verify { "checked" } else { "" },
@@ -294,6 +297,166 @@ async fn group_settings(
     Redirect::to(&format!("/groups/{group_id}?msg=saved")).into_response()
 }
 
+async fn check_group_access(
+    state: &WebState,
+    admin: &AuthedAdmin,
+    group_id: i64,
+) -> Option<lg_db::models::Groups> {
+    let group = repo::get_group(&state.pool, group_id).await.ok().flatten()?;
+    if !admin.is_superadmin {
+        let bound = query_as::<_, (i32,)>(
+            "SELECT 1 FROM console_group_access WHERE user_id = $1 AND group_id = $2",
+        )
+        .bind(admin.console_user_id)
+        .bind(group_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+        if bound.is_none() {
+            return None;
+        }
+    }
+    Some(group)
+}
+
+fn fmt_dt(value: Option<chrono::NaiveDateTime>) -> String {
+    value.map_or_else(|| "-".to_owned(), |d| d.format("%Y-%m-%d %H:%M").to_string())
+}
+
+async fn group_verifications(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(group_id): Path<i64>,
+) -> Response {
+    let admin = match require_admin(&state, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    if check_group_access(&state, &admin, group_id).await.is_none() {
+        return (StatusCode::NOT_FOUND, "群组不存在").into_response();
+    }
+    let rows = sqlx::query_as::<_, lg_db::models::Verifications>(
+        "SELECT * FROM verifications WHERE group_id = $1 ORDER BY id DESC LIMIT 200",
+    )
+    .bind(group_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let body = rows
+        .iter()
+        .map(|v| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                v.id,
+                v.user_id.unwrap_or(0),
+                v.status.clone().unwrap_or_default(),
+                fmt_dt(v.created_at),
+                fmt_dt(v.passed_at),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
+         <title>验证记录 · luygroup</title></head><body>\
+         <h1>验证记录 <small>({group_id})</small></h1>\
+         <table><thead><tr><th>ID</th><th>用户</th><th>状态</th><th>创建</th><th>通过</th></tr></thead>\
+         <tbody>{body}</tbody></table>\
+         <p><a href=\"/groups/{group_id}\">返回群组</a></p></body></html>"
+    ))
+    .into_response()
+}
+
+async fn group_warnings(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(group_id): Path<i64>,
+) -> Response {
+    let admin = match require_admin(&state, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    if check_group_access(&state, &admin, group_id).await.is_none() {
+        return (StatusCode::NOT_FOUND, "群组不存在").into_response();
+    }
+    let rows = sqlx::query_as::<_, lg_db::models::Warnings>(
+        "SELECT * FROM warnings WHERE group_id = $1 ORDER BY id DESC LIMIT 200",
+    )
+    .bind(group_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let body = rows
+        .iter()
+        .map(|w| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                w.id,
+                w.user_id.unwrap_or(0),
+                w.action.clone().unwrap_or_default(),
+                w.source.clone().unwrap_or_default(),
+                w.reason.clone().unwrap_or_default(),
+                fmt_dt(w.created_at),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
+         <title>警告 · luygroup</title></head><body>\
+         <h1>警告 <small>({group_id})</small></h1>\
+         <table><thead><tr><th>ID</th><th>用户</th><th>动作</th><th>来源</th><th>原因</th><th>时间</th></tr></thead>\
+         <tbody>{body}</tbody></table>\
+         <p><a href=\"/groups/{group_id}\">返回群组</a></p></body></html>"
+    ))
+    .into_response()
+}
+
+async fn group_members(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(group_id): Path<i64>,
+) -> Response {
+    let admin = match require_admin(&state, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    if check_group_access(&state, &admin, group_id).await.is_none() {
+        return (StatusCode::NOT_FOUND, "群组不存在").into_response();
+    }
+    let rows = sqlx::query_as::<_, lg_db::models::Members>(
+        "SELECT * FROM members WHERE group_id = $1 ORDER BY id DESC LIMIT 200",
+    )
+    .bind(group_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let body = rows
+        .iter()
+        .map(|m| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                m.user_id.unwrap_or(0),
+                m.username.clone().unwrap_or_default(),
+                m.first_name.clone().unwrap_or_default(),
+                if m.is_verified.unwrap_or(false) { "已验证" } else { "未验证" },
+                m.points.unwrap_or(0),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    Html(format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
+         <title>成员 · luygroup</title></head><body>\
+         <h1>成员 <small>({group_id})</small></h1>\
+         <table><thead><tr><th>用户ID</th><th>用户名</th><th>昵称</th><th>验证</th><th>积分</th></tr></thead>\
+         <tbody>{body}</tbody></table>\
+         <p><a href=\"/groups/{group_id}\">返回群组</a></p></body></html>"
+    ))
+    .into_response()
+}
+
 pub fn router(pool: PgPool, secret: String) -> Router {
     let state = WebState { pool, secret };
     Router::new()
@@ -302,5 +465,8 @@ pub fn router(pool: PgPool, secret: String) -> Router {
         .route("/groups", get(groups_page))
         .route("/groups/{group_id}", get(group_detail))
         .route("/groups/{group_id}/settings", post(group_settings))
+        .route("/groups/{group_id}/verifications", get(group_verifications))
+        .route("/groups/{group_id}/warnings", get(group_warnings))
+        .route("/groups/{group_id}/members", get(group_members))
         .with_state(state)
 }
