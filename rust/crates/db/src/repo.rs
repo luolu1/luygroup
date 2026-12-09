@@ -130,3 +130,102 @@ pub async fn add_log(
     .context("add_log")?;
     Ok(())
 }
+
+pub async fn create_verification(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+    token: &str,
+    failed_attempts: i32,
+    webapp_gap_x: Option<i32>,
+) -> Result<Verifications> {
+    sqlx::query_as::<_, Verifications>(
+        "INSERT INTO verifications \
+           (group_id, user_id, token, status, created_at, failed_attempts, webapp_gap_x) \
+         VALUES ($1, $2, $3, 'pending', NOW(), $4, $5) RETURNING *",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .bind(token)
+    .bind(failed_attempts)
+    .bind(webapp_gap_x)
+    .fetch_one(pool)
+    .await
+    .context("create_verification")
+}
+
+pub async fn set_verification_status(
+    pool: &PgPool,
+    token: &str,
+    status: &str,
+) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE verifications SET status = $2, \
+           passed_at = CASE WHEN $2 = 'passed' THEN NOW() ELSE passed_at END \
+         WHERE token = $1",
+    )
+    .bind(token)
+    .bind(status)
+    .execute(pool)
+    .await
+    .context("set_verification_status")?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn upsert_channel(
+    pool: &PgPool,
+    group_id: i64,
+    channel_id: i64,
+    title: &str,
+    username: &str,
+    invite_link: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO required_channels \
+           (group_id, channel_id, title, username, invite_link) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (group_id, channel_id) DO UPDATE SET \
+           title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE required_channels.title END, \
+           username = CASE WHEN EXCLUDED.username <> '' THEN EXCLUDED.username ELSE required_channels.username END, \
+           invite_link = CASE WHEN EXCLUDED.invite_link <> '' THEN EXCLUDED.invite_link ELSE required_channels.invite_link END",
+    )
+    .bind(group_id)
+    .bind(channel_id)
+    .bind(title)
+    .bind(username)
+    .bind(invite_link)
+    .execute(pool)
+    .await
+    .context("upsert_channel")?;
+    Ok(())
+}
+
+pub async fn delete_channel(pool: &PgPool, group_id: i64, channel_id: i64) -> Result<bool> {
+    let result = sqlx::query(
+        "DELETE FROM required_channels WHERE group_id = $1 AND channel_id = $2",
+    )
+    .bind(group_id)
+    .bind(channel_id)
+    .execute(pool)
+    .await
+    .context("delete_channel")?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn bump_stat(pool: &PgPool, group_id: i64, column: &str) -> Result<()> {
+    let allowed = matches!(column, "joins" | "messages" | "bans" | "leaves");
+    if !allowed {
+        anyhow::bail!("bump_stat: invalid column {column}");
+    }
+    let sql = format!(
+        "INSERT INTO group_daily_stats (group_id, day, {column}) VALUES ($1, $2, 1) \
+         ON CONFLICT (group_id, day) DO UPDATE SET {column} = group_daily_stats.{column} + 1"
+    );
+    sqlx::query(&sql)
+        .bind(group_id)
+        .bind(lg_core::day_key())
+        .execute(pool)
+        .await
+        .context("bump_stat")?;
+    Ok(())
+}

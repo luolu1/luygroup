@@ -14,6 +14,8 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+sqlx.workspace = true
+teloxide.workspace = true
 
 [lints]
 workspace = true
