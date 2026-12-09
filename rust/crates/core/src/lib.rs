@@ -5,6 +5,7 @@ pub mod captcha;
 pub mod config;
 pub mod detect;
 pub mod error;
+pub mod session;
 pub mod time;
 
 pub use config::{AppConfig, BotConfig, DatabaseConfig, DefaultsConfig, WebConfig};
