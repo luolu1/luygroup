@@ -25,6 +25,17 @@ pub struct BotState {
 /// Start Telegram long polling until Ctrl-C / SIGTERM.
 pub async fn run(token: String, pool: PgPool, secret: String) -> Result<()> {
     let bot = Bot::new(token);
+    let ticker_bot = bot.clone();
+    let ticker_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+        loop {
+            tick.tick().await;
+            if let Err(error) = expire_verifications(&ticker_bot, &ticker_pool).await {
+                tracing::warn!(%error, "expire_verifications failed");
+            }
+        }
+    });
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(handle_message))
         .branch(Update::filter_callback_query().endpoint(handle_callback));
@@ -34,6 +45,33 @@ pub async fn run(token: String, pool: PgPool, secret: String) -> Result<()> {
         .build()
         .dispatch()
         .await;
+    Ok(())
+}
+
+fn is_member_kind(kind: &ChatMemberKind) -> bool {
+    matches!(
+        kind,
+        ChatMemberKind::Owner(_) | ChatMemberKind::Administrator(_) | ChatMemberKind::Member(_)
+    )
+}
+
+async fn expire_verifications(bot: &Bot, pool: &PgPool) -> Result<()> {
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT v.token, v.group_id, v.user_id FROM verifications v \
+         JOIN groups g ON g.id = v.group_id \
+         WHERE v.status = 'pending' AND v.created_at IS NOT NULL \
+           AND v.created_at + (COALESCE(g.verify_timeout, 300) * INTERVAL '1 second') < NOW()",
+    )
+    .fetch_all(pool)
+    .await
+    .context("select expired verifications")?;
+    for (token, group_id, user_id) in rows {
+        let uid = u64::try_from(user_id).unwrap_or(0);
+        let _ = bot.ban_chat_member(ChatId(group_id), UserId(uid)).await;
+        let _ = bot.unban_chat_member(ChatId(group_id), UserId(uid)).await;
+        let _ = repo::set_verification_status(pool, &token, "timeout").await;
+        let _ = repo::add_log(pool, group_id, None, "verify_timeout", Some(user_id), "").await;
+    }
     Ok(())
 }
 
@@ -237,6 +275,27 @@ async fn handle_callback(bot: Bot, query: CallbackQuery, state: BotState) -> Res
     let correct = captcha_code(&state.secret, &token);
     let options = captcha_options(&state.secret, &token);
     let picked = options.get(index).cloned().unwrap_or_default();
+
+    let channels = repo::channels_for_group(&state.pool, group_id).await.unwrap_or_default();
+    let mut missing: Vec<String> = Vec::new();
+    for channel in &channels {
+        if let Some(channel_id) = channel.channel_id {
+            let joined = match bot.get_chat_member(ChatId(channel_id), user_id).await {
+                Ok(member) => is_member_kind(&member.kind),
+                Err(_) => false,
+            };
+            if !joined {
+                missing.push(channel.title.clone().unwrap_or_else(|| channel_id.to_string()));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let _ = bot
+            .answer_callback_query(query.id)
+            .text(format!("还未关注必关频道：{}。请先关注后再验证。", missing.join("、")))
+            .await;
+        return Ok(());
+    }
 
     if picked == correct {
         repo::set_verification_status(&state.pool, &token, "passed").await?;
