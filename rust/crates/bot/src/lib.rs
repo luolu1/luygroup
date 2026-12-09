@@ -94,11 +94,115 @@ async fn handle_message(bot: Bot, msg: Message, state: BotState) -> Result<()> {
         }
     }
     if let Some(text) = msg.text() {
-        if text.starts_with("/id") || text.starts_with("/start") {
+        if let Some((command, rest)) = parse_command(text) {
+            handle_command(&bot, &state, &msg, command, rest).await?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_command(text: &str) -> Option<(&str, &str)> {
+    let mut parts = text.splitn(2, char::is_whitespace);
+    let head = parts.next()?;
+    if !head.starts_with('/') {
+        return None;
+    }
+    let command = head.split('@').next().unwrap_or("");
+    let rest = parts.next().unwrap_or("");
+    Some((command, rest))
+}
+
+async fn handle_command(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    command: &str,
+    rest: &str,
+) -> Result<()> {
+    match command {
+        "/id" | "/start" => {
             let user_id = msg.from.as_ref().map_or(0, |u| u.id.0);
             let reply = format!("chat_id={} user_id={user_id}", msg.chat.id.0);
             bot.send_message(msg.chat.id, reply).await?;
         }
+        "/verify" => {
+            if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+                bot.send_message(msg.chat.id, "请在群组中使用。").await?;
+                return Ok(());
+            }
+            let Some(user) = msg.from.as_ref() else { return Ok(()) };
+            let group = repo::ensure_group(&state.pool, msg.chat.id.0, "", "", "supergroup").await?;
+            let uid = i64::try_from(user.id.0).unwrap_or(0);
+            let token = match repo::latest_pending_verification(&state.pool, group.id, uid).await? {
+                Some(existing) => existing.token.unwrap_or_default(),
+                None => new_challenge(state, group.id, uid, 0)
+                    .await?
+                    .token
+                    .unwrap_or_default(),
+            };
+            let _ = send_challenge(bot, state, user.id, &token).await;
+        }
+        "/ban" | "/mute" | "/unmute" | "/warn" => {
+            handle_admin_action(bot, state, msg, command, rest).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn handle_admin_action(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    command: &str,
+    rest: &str,
+) -> Result<()> {
+    let Some(sender) = msg.from.as_ref() else { return Ok(()) };
+    if !is_admin(bot, msg.chat.id, sender.id).await {
+        bot.send_message(msg.chat.id, "只有管理员可以使用该命令。").await?;
+        return Ok(());
+    }
+    let target = msg.reply_to_message().and_then(|m| m.from.as_ref());
+    let Some(target) = target else {
+        bot.send_message(msg.chat.id, "请回复一条目标用户的消息。").await?;
+        return Ok(());
+    };
+    let group_id = msg.chat.id.0;
+    let target_id = i64::try_from(target.id.0).unwrap_or(0);
+    let admin_id = Some(i64::try_from(sender.id.0).unwrap_or(0));
+    match command {
+        "/ban" => {
+            bot.ban_chat_member(msg.chat.id, target.id).await?;
+            repo::add_log(&state.pool, group_id, admin_id, "ban", Some(target_id), "").await?;
+            bot.send_message(msg.chat.id, format!("🚫 已封禁 {}", target.first_name)).await?;
+        }
+        "/unmute" => {
+            bot.restrict_chat_member(msg.chat.id, target.id, ChatPermissions::all()).await?;
+            repo::add_log(&state.pool, group_id, admin_id, "unmute", Some(target_id), "").await?;
+            bot.send_message(msg.chat.id, format!("✅ 已解除 {} 的禁言", target.first_name)).await?;
+        }
+        "/mute" => {
+            let minutes: i64 = rest
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(10);
+            let until = chrono::Utc::now() + chrono::Duration::minutes(minutes);
+            bot.restrict_chat_member(msg.chat.id, target.id, ChatPermissions::empty())
+                .until_date(until)
+                .await?;
+            repo::add_log(&state.pool, group_id, admin_id, "mute", Some(target_id), &format!("{minutes}m"))
+                .await?;
+            bot.send_message(msg.chat.id, format!("🔇 已禁言 {} {minutes} 分钟", target.first_name))
+                .await?;
+        }
+        "/warn" => {
+            let reason = rest.trim();
+            let id = repo::add_warning(&state.pool, group_id, target_id, admin_id, reason).await?;
+            bot.send_message(msg.chat.id, format!("⚠️ 已警告 {}（记录 #{id}）", target.first_name))
+                .await?;
+        }
+        _ => {}
     }
     Ok(())
 }

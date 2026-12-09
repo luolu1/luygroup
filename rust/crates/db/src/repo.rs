@@ -229,3 +229,41 @@ pub async fn bump_stat(pool: &PgPool, group_id: i64, column: &str) -> Result<()>
         .context("bump_stat")?;
     Ok(())
 }
+
+pub async fn latest_pending_verification(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+) -> Result<Option<Verifications>> {
+    sqlx::query_as::<_, Verifications>(
+        "SELECT * FROM verifications \
+         WHERE group_id = $1 AND user_id = $2 AND status = 'pending' \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .context("latest_pending_verification")
+}
+
+pub async fn add_warning(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+    admin_id: Option<i64>,
+    reason: &str,
+) -> Result<i32> {
+    let id: (i32,) = sqlx::query_as(
+        "INSERT INTO warnings (group_id, user_id, admin_id, reason, source, action, active, created_at) \
+         VALUES ($1, $2, $3, $4, 'manual', 'warn', TRUE, NOW()) RETURNING id",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .bind(admin_id)
+    .bind(reason)
+    .fetch_one(pool)
+    .await
+    .context("add_warning")?;
+    Ok(id.0)
+}

@@ -16,6 +16,7 @@ tokio.workspace = true
 tracing.workspace = true
 sqlx.workspace = true
 rand.workspace = true
+chrono.workspace = true
 teloxide.workspace = true
 
 [lints]

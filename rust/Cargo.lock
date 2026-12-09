@@ -1701,6 +1701,7 @@ name = "lg-bot"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "lg-core",
  "lg-db",
  "rand 0.8.8",
