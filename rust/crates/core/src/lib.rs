@@ -3,6 +3,7 @@
 
 pub mod captcha;
 pub mod config;
+pub mod detect;
 pub mod error;
 pub mod time;
 

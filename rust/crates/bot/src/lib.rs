@@ -7,7 +7,10 @@ use lg_db::{repo, PgPool};
 use rand::{Rng, distributions::Alphanumeric};
 use teloxide::{
     prelude::*,
-    types::{ChatId, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, User, UserId},
+    types::{
+        ChatId, ChatMemberKind, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputFile,
+        User, UserId,
+    },
 };
 
 const MAX_ATTEMPTS: i32 = 3;
@@ -45,6 +48,13 @@ async fn handle_message(bot: Bot, msg: Message, state: BotState) -> Result<()> {
         }
         return Ok(());
     }
+    if (msg.chat.is_group() || msg.chat.is_supergroup())
+        && msg.from.as_ref().is_some_and(|u| !u.is_bot)
+    {
+        if let Err(error) = moderate(&bot, &state, &msg).await {
+            tracing::warn!(%error, "moderation failed");
+        }
+    }
     if let Some(text) = msg.text() {
         if text.starts_with("/id") || text.starts_with("/start") {
             let user_id = msg.from.as_ref().map_or(0, |u| u.id.0);
@@ -52,6 +62,64 @@ async fn handle_message(bot: Bot, msg: Message, state: BotState) -> Result<()> {
             bot.send_message(msg.chat.id, reply).await?;
         }
     }
+    Ok(())
+}
+
+fn split_list(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or("")
+        .split([',', '\n', '、'])
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+async fn is_admin(bot: &Bot, chat: ChatId, user: UserId) -> bool {
+    match bot.get_chat_member(chat, user).await {
+        Ok(member) => matches!(
+            member.kind,
+            ChatMemberKind::Owner(_) | ChatMemberKind::Administrator(_)
+        ),
+        Err(_) => false,
+    }
+}
+
+async fn moderate(bot: &Bot, state: &BotState, msg: &Message) -> Result<()> {
+    let Some(text) = msg.text() else { return Ok(()) };
+    if text.starts_with('/') {
+        return Ok(());
+    }
+    let Some(user) = msg.from.as_ref() else { return Ok(()) };
+    let group_id = msg.chat.id.0;
+    let Some(group) = repo::get_group(&state.pool, group_id).await? else {
+        return Ok(());
+    };
+    if !group.anti_ad_enabled.unwrap_or(true) {
+        return Ok(());
+    }
+    let policy = lg_core::detect::AdPolicy {
+        keywords: split_list(group.ad_keywords.as_deref()),
+        allowed_domains: split_list(group.allowed_domains.as_deref()),
+        max_length: usize::try_from(group.max_message_length.unwrap_or(0).max(0)).unwrap_or(0),
+        block_forwarded: group.block_forwarded.unwrap_or(false),
+    };
+    let forwarded = msg.forward_origin().is_some();
+    let detection = lg_core::detect::check_local(text, &policy, forwarded);
+    if !detection.hit {
+        return Ok(());
+    }
+    if is_admin(bot, msg.chat.id, user.id).await {
+        return Ok(());
+    }
+    let _ = bot.delete_message(msg.chat.id, msg.id).await;
+    repo::add_log(
+        &state.pool,
+        group_id,
+        None,
+        "auto_ad",
+        Some(i64::try_from(user.id.0).unwrap_or(0)),
+        &format!("{}：{}", detection.source, detection.reason),
+    )
+    .await?;
     Ok(())
 }
 
