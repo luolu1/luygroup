@@ -1,22 +1,32 @@
-//! Telegram bot (teloxide): long polling, dispatcher and handler modules.
+//! Telegram bot (teloxide): long polling, join verification and callbacks.
 #![deny(unsafe_code)]
 
-use anyhow::Result;
-use lg_db::PgPool;
-use teloxide::{prelude::*, types::Message};
+use anyhow::{Context, Result};
+use lg_core::captcha::{captcha_code, captcha_options, render_captcha};
+use lg_db::{repo, PgPool};
+use rand::{Rng, distributions::Alphanumeric};
+use teloxide::{
+    prelude::*,
+    types::{ChatId, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, User, UserId},
+};
+
+const MAX_ATTEMPTS: i32 = 3;
 
 /// Shared state handed to every handler.
 #[derive(Clone)]
 pub struct BotState {
     pub pool: PgPool,
+    pub secret: String,
 }
 
 /// Start Telegram long polling until Ctrl-C / SIGTERM.
-pub async fn run(token: String, pool: PgPool) -> Result<()> {
+pub async fn run(token: String, pool: PgPool, secret: String) -> Result<()> {
     let bot = Bot::new(token);
-    let handler = Update::filter_message().endpoint(handle_message);
+    let handler = dptree::entry()
+        .branch(Update::filter_message().endpoint(handle_message))
+        .branch(Update::filter_callback_query().endpoint(handle_callback));
     Dispatcher::builder(bot, handler)
-        .dependencies(dptree::deps![BotState { pool }])
+        .dependencies(dptree::deps![BotState { pool, secret }])
         .enable_ctrlc_handler()
         .build()
         .dispatch()
@@ -24,15 +34,177 @@ pub async fn run(token: String, pool: PgPool) -> Result<()> {
     Ok(())
 }
 
-async fn handle_message(bot: Bot, msg: Message, state: BotState) -> ResponseResult<()> {
+async fn handle_message(bot: Bot, msg: Message, state: BotState) -> Result<()> {
+    if let Some(members) = msg.new_chat_members() {
+        let me = bot.get_me().await?;
+        for user in members {
+            if user.is_bot || user.id == me.id {
+                continue;
+            }
+            process_join(&bot, &state, msg.chat.id, user).await?;
+        }
+        return Ok(());
+    }
     if let Some(text) = msg.text() {
-        if text.starts_with('/') {
-            let chat_id = msg.chat.id.0;
+        if text.starts_with("/id") || text.starts_with("/start") {
             let user_id = msg.from.as_ref().map_or(0, |u| u.id.0);
-            let _ = &state;
-            let reply = format!("luygroup rust 已就绪。chat_id={chat_id} user_id={user_id}");
+            let reply = format!("chat_id={} user_id={user_id}", msg.chat.id.0);
             bot.send_message(msg.chat.id, reply).await?;
         }
+    }
+    Ok(())
+}
+
+async fn process_join(bot: &Bot, state: &BotState, chat_id: ChatId, user: &User) -> Result<()> {
+    let group = repo::ensure_group(
+        &state.pool,
+        chat_id.0,
+        &chat_id.0.to_string(),
+        user.username.as_deref().unwrap_or(""),
+        "supergroup",
+    )
+    .await?;
+    repo::ensure_member(
+        &state.pool,
+        group.id,
+        i64::try_from(user.id.0).unwrap_or(0),
+        user.username.as_deref().unwrap_or(""),
+        &user.first_name,
+    )
+    .await?;
+
+    bot.restrict_chat_member(chat_id, user.id, ChatPermissions::empty())
+        .await
+        .context("restrict new member")?;
+
+    let verification = new_challenge(state, group.id, i64::try_from(user.id.0).unwrap_or(0), 0).await?;
+    if let Err(error) = send_challenge(bot, state, user.id, verification.token.as_deref().unwrap_or_default()).await {
+        tracing::warn!(%error, "failed to DM verification, posting in group instead");
+        let notice = format!(
+            "🔐 {}，请先私聊机器人发送 /start，再完成入群验证。",
+            user.first_name
+        );
+        let _ = bot.send_message(chat_id, notice).await;
+    }
+    Ok(())
+}
+
+async fn new_challenge(
+    state: &BotState,
+    group_id: i64,
+    user_id: i64,
+    failed_attempts: i32,
+) -> Result<lg_db::models::Verifications> {
+    let token: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(24)
+        .map(char::from)
+        .collect();
+    repo::create_verification(&state.pool, group_id, user_id, &token, failed_attempts, None)
+        .await
+}
+
+async fn send_challenge(
+    bot: &Bot,
+    state: &BotState,
+    user_id: UserId,
+    token: &str,
+) -> Result<()> {
+    let code = captcha_code(&state.secret, token);
+    let options = captcha_options(&state.secret, token);
+    let png = render_captcha(&code);
+
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    for (index, option) in options.iter().enumerate() {
+        let button = InlineKeyboardButton::callback(
+            format!("🔤 {option}"),
+            format!("verify:{token}:{index}"),
+        );
+        if index % 2 == 0 {
+            rows.push(vec![button]);
+        } else if let Some(last) = rows.last_mut() {
+            last.push(button);
+        }
+    }
+    let keyboard = InlineKeyboardMarkup::new(rows);
+    let caption = format!(
+        "🛡 欢迎加入！请阅读图片中的 {code_len} 位验证码并点击对应按钮。\n每个验证码仅可尝试一次，选错后会立即更换。",
+        code_len = code.len()
+    );
+    bot.send_photo(user_id, InputFile::memory(png).file_name("captcha.png"))
+        .caption(caption)
+        .reply_markup(keyboard)
+        .await
+        .context("send challenge photo")?;
+    Ok(())
+}
+
+async fn handle_callback(bot: Bot, query: CallbackQuery, state: BotState) -> Result<()> {
+    let Some(data) = query.data.as_deref() else {
+        return Ok(());
+    };
+    let Some(rest) = data.strip_prefix("verify:") else {
+        bot.answer_callback_query(query.id).await?;
+        return Ok(());
+    };
+    let mut parts = rest.splitn(2, ':');
+    let token = parts.next().unwrap_or_default().to_owned();
+    let index: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+
+    let Some(verification) = repo::verification_by_token(&state.pool, &token).await? else {
+        bot.answer_callback_query(query.id).text("验证信息不存在或已失效。").await?;
+        return Ok(());
+    };
+    if i64::try_from(query.from.id.0).unwrap_or(0) != verification.user_id.unwrap_or(0) {
+        bot.answer_callback_query(query.id).text("这不是你的验证按钮。").await?;
+        return Ok(());
+    }
+    if verification.status.as_deref() != Some("pending") {
+        bot.answer_callback_query(query.id).text("该验证已处理。").await?;
+        return Ok(());
+    }
+
+    let group_id = verification.group_id.unwrap_or(0);
+    let user_id = query.from.id;
+    let correct = captcha_code(&state.secret, &token);
+    let options = captcha_options(&state.secret, &token);
+    let picked = options.get(index).cloned().unwrap_or_default();
+
+    if picked == correct {
+        repo::set_verification_status(&state.pool, &token, "passed").await?;
+        bot.restrict_chat_member(ChatId(group_id), user_id, ChatPermissions::all())
+            .await
+            .context("lift restriction")?;
+        let _ = bot.answer_callback_query(query.id).text("✅ 验证通过，欢迎加入！").await;
+        return Ok(());
+    }
+
+    let attempts = verification.failed_attempts.unwrap_or(0) + 1;
+    if attempts >= MAX_ATTEMPTS {
+        repo::set_verification_status(&state.pool, &token, "kicked").await?;
+        bot.restrict_chat_member(ChatId(group_id), user_id, ChatPermissions::empty())
+            .await
+            .context("permanent restrict")?;
+        let _ = bot
+            .answer_callback_query(query.id)
+            .text("❌ 已连续答错 3 次，已永久禁言。请退出群组后重新加入验证。")
+            .await;
+        return Ok(());
+    }
+
+    repo::set_verification_status(&state.pool, &token, "expired").await?;
+    let fresh = new_challenge(&state, group_id, i64::try_from(user_id.0).unwrap_or(0), attempts).await?;
+    if send_challenge(&bot, &state, user_id, fresh.token.as_deref().unwrap_or_default()).await.is_ok() {
+        let remaining = MAX_ATTEMPTS - attempts;
+        let _ = bot
+            .answer_callback_query(query.id)
+            .text(format!("❌ 验证码错误，已更换新验证码。还可尝试 {remaining} 次。"))
+            .await;
+    } else {
+        let _ = bot
+            .answer_callback_query(query.id)
+            .text("❌ 验证码错误，但新验证码发送失败，请私聊机器人 /start 重新获取。")
+            .await;
     }
     Ok(())
 }

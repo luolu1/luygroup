@@ -1,6 +1,7 @@
 //! Shared configuration, errors and time helpers.
 #![deny(unsafe_code)]
 
+pub mod captcha;
 pub mod config;
 pub mod error;
 pub mod time;

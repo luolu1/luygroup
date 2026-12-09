@@ -12,6 +12,10 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+image.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+rand.workspace = true
 
 [lints]
 workspace = true

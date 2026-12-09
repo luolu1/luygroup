@@ -29,8 +29,9 @@ async fn main() -> Result<()> {
     if std::env::var("RUN_BOT").is_ok_and(|value| value == "1") {
         let token = config.bot.token.clone();
         let bot_pool = pool.clone();
+        let secret = config.web.secret_key.clone();
         tokio::spawn(async move {
-            if let Err(error) = lg_bot::run(token, bot_pool).await {
+            if let Err(error) = lg_bot::run(token, bot_pool, secret).await {
                 tracing::error!(%error, "telegram bot stopped");
             }
         });
