@@ -1,0 +1,256 @@
+{% extends "base.html" %}
+{% block title %}AI 接口{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="eyebrow">AI PROVIDERS</div>
+    <h1>AI 接口与用量</h1>
+    <div class="muted small">按供应商选择接口、拉取模型并自由切换；优先 / 备用接口按优先级自动回退。</div>
+  </div>
+  <div class="actions">
+    <a class="btn sm" href="/ai/add">＋ 添加供应商与模型</a>
+    <a class="btn ghost sm" href="/stats">查看统计</a>
+  </div>
+</div>
+
+<div class="grid cols-2">
+  <div class="card">
+    <h2>调用说明</h2>
+    <div class="kv">
+      <span class="k">请求超时</span><span>{{ defaults.timeout }} 秒</span>
+      <span class="k">上下文消息</span><span>{{ defaults.max_context_messages }} 条</span>
+      <span class="k">接口数量</span><span>{{ providers|length }}</span>
+    </div>
+    <div class="divider"></div>
+    <div class="alert">
+      所有接口均为 OpenAI 兼容的 <code>/chat/completions</code> 格式。接口按优先级升序尝试，失败自动切换；全部失败时跳过 AI 判断，不影响本地规则。
+    </div>
+    <div class="small muted" style="line-height:1.9">
+      • AI 广告检测：仅在本地规则无法确定时抽样。<br>
+      • AI 管理助理：管理员在群内使用 <code>/ask</code>。<br>
+      • AI 闲聊：可在每个群组单独关闭。<br>
+      • 供应商模板只负责填入地址，模型可以随时切换。
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="spread">
+      <h2>AI 学习数据</h2>
+      <span class="faint small">长期保存 · 不按时间自动过期</span>
+    </div>
+    <div class="kv">
+      {% if ent and ent.is_superadmin %}
+      <span class="k">存储目录</span><span class="mono small break">{{ learning.directory }}</span>
+      {% endif %}
+      <span class="k">已学习条目</span><span>{{ learning.entries }}</span>
+      <span class="k">累计命中</span><span>{{ learning.hits }}</span>
+      {% if ent and ent.is_superadmin %}
+      <span class="k">分类目录</span>
+      <span class="mono small">ad_detection · assistant · chat</span>
+      <span class="k">分类</span>
+      <span>
+        {% for kind, count in learning.by_kind|items %}
+        <span class="badge info">{{ kind }} {{ count }}</span>
+        {% else %}<span class="faint">暂无</span>{% endfor %}
+      </span>
+      {% endif %}
+    </div>
+    {% if ent and ent.is_superadmin %}
+    <form method="post" action="/ai/learning/dir" style="margin-top:14px">
+      <label for="learning_dir">存储目录（服务器路径）</label>
+      <div class="actions" style="align-items:stretch">
+        <input id="learning_dir" name="directory" type="text" required
+               value="{{ learning.directory }}" class="mono"
+               placeholder="/opt/groupguard/data/ai_learning" style="flex:1;min-width:240px">
+        <button class="ghost sm" type="submit">保存目录</button>
+      </div>
+      <div class="hint">可填写绝对路径，或相对项目目录的路径。学习数据按用途分别存放在 ad_detection、assistant、chat 三个子目录；更换目录时会自动迁移现有 JSONL 学习文件。</div>
+    </form>
+    {% endif %}
+    <div class="alert">
+      成功调用 AI 后，相同广告或问题会优先从本地学习数据返回，不再消耗 token。学习数据按用途和群组分开保存，不会按时间自动过期，可作为机器人的长期训练数据。
+    </div>
+  </div>
+</div>
+
+{% if ent and not ent.is_superadmin %}
+<div class="card">
+  <div class="spread">
+    <h2>近 14 天接口调用</h2>
+    <span class="faint small">按接口统计已记录的 AI 事件</span>
+  </div>
+  {% if provider_usage %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>接口</th><th class="num">调用事件</th><th class="num">命中</th></tr></thead>
+      <tbody>
+      {% for provider, calls, hits in provider_usage %}
+      <tr><td class="mono small">{{ provider_labels|get(provider, provider) or '未标记' }}</td><td class="num">{{ calls }}</td><td class="num">{{ hits }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<div class="empty">暂无接口调用记录。</div>{% endif %}
+</div>
+{% endif %}
+
+{% if ent and not ent.is_superadmin %}
+<div class="card">
+  <div class="spread">
+    <h2>今日 AI 用量</h2>
+    <span class="faint small">{{ ai_summary.day }} · 系统内置接口 · 按用户所有群合计</span>
+  </div>
+    <div class="grid cols-3">
+    <div class="stat"><div class="stat-label">文本请求</div><div class="stat-value">已用 {{ ai_summary.text_requests }}{% if ai_summary.request_limit is not none %} <span class="muted small">/ {{ ai_summary.request_limit }}</span>{% endif %}</div></div>
+    <div class="stat"><div class="stat-label">图片请求</div><div class="stat-value">已用 {{ ai_summary.image_requests }}{% if ai_summary.sample_limit is not none %} <span class="muted small">/ {{ ai_summary.sample_limit }}</span>{% endif %}</div></div>
+    <div class="stat"><div class="stat-label">命中</div><div class="stat-value">{{ ai_summary.hits }}</div></div>
+  </div>
+  <div class="hint">这里统计当前账户绑定群组的调用情况。套餐额度按请求尝试次数计量；供应商 token 用量目前不在系统内统计。</div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="spread">
+    <h2>接口列表</h2>
+    <span class="faint small">按优先级排序 · 卡片内可直接切换供应商与模型</span>
+  </div>
+  {% if providers %}
+  <div class="provider-list">
+    {% for p in providers %}
+    {% set preset = provider_preset(p.base_url) %}
+    <div class="provider-item">
+      <div class="provider-head">
+        <div class="provider-title">
+          <strong>{{ p.label or p.name }}</strong>
+          {% if p.builtin or not p.owner_user_id %}
+          <span class="badge info">系统内置</span>
+          {% elif owner_map|get(p.owner_user_id) %}
+          <span class="badge">用户 · {{ owner_map[p.owner_user_id].display_name or owner_map[p.owner_user_id].id }}</span>
+          {% else %}
+          <span class="badge">用户 #{{ p.owner_user_id }}</span>
+          {% endif %}
+          {% if not provider_editable(p) %}<span class="badge">只读</span>{% endif %}
+        </div>
+        <div class="provider-tools">
+          <form method="post" action="/ai/providers/{{ p.id }}/test">
+            <input type="hidden" name="kind" value="text">
+            <button class="provider-action" type="submit">测试文本</button>
+          </form>
+          {% if p.vision_model %}
+          <form method="post" action="/ai/providers/{{ p.id }}/test">
+            <input type="hidden" name="kind" value="vision">
+            <button class="provider-action" type="submit">测试图像</button>
+          </form>
+          {% endif %}
+          {% if provider_editable(p) %}
+          <form method="post" action="/ai/providers/{{ p.id }}/delete"
+                data-confirm="确定删除接口 {{ p.name }}？">
+            <button class="provider-action danger" type="submit">删除</button>
+          </form>
+          <a class="provider-action accent" href="/ai/providers/{{ p.id }}">编辑</a>
+          {% endif %}
+          <span class="badge">优先级 {{ p.priority }}</span>
+          {% if provider_editable(p) %}
+          <form method="post" action="/ai/providers/{{ p.id }}/update" class="provider-switch-form">
+            <label class="provider-switch" title="{{ '已启用，点击停用' if p.enabled else '已停用，点击启用' }}">
+              <input type="checkbox" name="enabled" value="on" {% if p.enabled %}checked{% endif %}
+                     data-auto-submit aria-label="启用或停用接口">
+              <span class="provider-switch-track"><span class="provider-switch-thumb"></span></span>
+            </label>
+          </form>
+          {% else %}
+          <span class="badge {{ 'ok' if p.enabled else '' }}">{{ '启用' if p.enabled else '停用' }}</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="provider-meta">
+        {% if ent and ent.is_superadmin %}
+        <div class="provider-fact provider-url">
+          <span class="fact-label">接口</span>
+          <span class="mono provider-url-text" title="{{ p.base_url or '未配置' }}">{{ p.base_url or '—' }}</span>
+        </div>
+        {% endif %}
+        <div class="provider-fact">
+          <span class="fact-label">Key</span>
+          {% if p.api_key %}
+          <span class="badge ok"><span class="dot"></span>已配置</span>
+          {% else %}
+          <span class="badge bad"><span class="dot"></span>未配置</span>
+          {% endif %}
+        </div>
+        <div class="provider-fact">
+          <span class="fact-label">文本模型</span>
+          <span class="mono small">{{ p.model or '—' }}</span>
+          <span class="badge">{{ 'Responses' if (p.api_mode or 'chat') == 'responses' else 'Chat' }}</span>
+        </div>
+        <div class="provider-fact">
+          <span class="fact-label">图像模型</span>
+          <span class="mono small">{{ p.vision_model or '—' }}</span>
+          {% if p.vision_model %}
+          <span class="badge">{{ 'Responses' if (p.vision_api_mode or 'chat') == 'responses' else 'Chat' }}</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">尚未配置任何 AI 接口。即使不配置，机器人仍会使用本地规则进行反广告检测。</div>
+  {% endif %}
+</div>
+
+<div class="grid cols-2">
+  <div class="card">
+    <h2>近 14 天用量</h2>
+    {% if usage %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>日期</th><th>群组</th><th class="num">请求</th><th class="num">抽样</th><th class="num">命中</th></tr></thead>
+        <tbody>
+        {% for u in usage %}
+          {% set g = group_map|get(u.group_id) %}
+          <tr>
+            <td class="mono">{{ u.day }}</td>
+            <td>
+              <a href="/groups/{{ u.group_id }}?tab=ai">{{ g.title if g else u.group_id }}</a>
+            </td>
+            <td class="num">{{ u.requests or 0 }}</td>
+            <td class="num">{{ u.samples or 0 }}</td>
+            <td class="num">{{ u.hits or 0 }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<div class="empty">暂无用量记录。</div>{% endif %}
+  </div>
+
+  <div class="card">
+    <h2>最近事件</h2>
+    {% if events %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>时间</th><th>群组</th><th>类型</th><th>接口</th><th>命中</th></tr></thead>
+        <tbody>
+        {% for e in events %}
+          {% set g = group_map|get(e.group_id) %}
+          <tr>
+            <td class="faint nowrap">{{ e.created_at|dt }}</td>
+            <td class="small">{{ g.title if g else e.group_id }}</td>
+            <td><span class="badge info">{{ e.kind }}</span></td>
+            <td class="mono small">{{ provider_labels|get(e.provider, e.provider) or '—' }}</td>
+            <td>{% if e.hit %}<span class="badge bad">是</span>{% else %}<span class="badge">否</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<div class="empty">暂无 AI 事件。</div>{% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/ai.js?v=20261103-2"></script>
+{% endblock %}

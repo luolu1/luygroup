@@ -40,6 +40,7 @@ regex = "1"
 
 axum = { version = "0.8", features = ["macros"] }
 leptos = { version = "0.8", features = ["ssr"] }
+minijinja = "2"
 tower-http = { version = "0.6", features = ["trace", "timeout", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 teloxide = { version = "0.17", default-features = false, features = ["rustls", "macros", "ctrlc_handler"] }
@@ -58,6 +59,7 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 module_name_repetitions = "allow"
+needless_borrows_for_generic_args = "allow"
 
 [profile.release]
 opt-level = 3

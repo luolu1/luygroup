@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>入群验证 - 图片滑块</title>
+<script src="https://telegram.org/js/telegram-web-app-7.0.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: #f2f4f8; padding: 16px; color: #1f2937; }
+  .card { background: #ffffff; border-radius: 14px; padding: 22px; box-shadow: 0 4px 16px rgba(17, 24, 39, 0.08); max-width: 420px; margin: 0 auto; }
+  h1 { font-size: 18px; margin-bottom: 10px; color: #111827; }
+  p.desc { font-size: 14px; color: #6b7280; margin-bottom: 20px; line-height: 1.5; }
+  .slider-wrap { position: relative; height: 44px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; margin-bottom: 20px; user-select: none; }
+  .track { position: absolute; left: 0; right: 0; top: 0; bottom: 0; border-radius: 10px; background: #e5e7eb; }
+  .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; border-radius: 10px; background: #4f46e5; transition: width 0.05s linear; }
+  .thumb { position: absolute; left: 0; top: -10px; width: 48px; height: 48px; border-radius: 50%; background: #fff; border: 3px solid #4f46e5; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.14); cursor: grab; touch-action: none; }
+  .thumb:active { cursor: grabbing; transform: scale(1.02); }
+  .btn { width: 100%; padding: 14px; border: 0; border-radius: 10px; background: #4f46e5; color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+  .btn:disabled { background: #9ca3af; cursor: not-allowed; }
+  .btn:hover:not(:disabled) { background: #4338ca; }
+  .status { margin-top: 12px; font-size: 14px; min-height: 20px; text-align: center; }
+  .ok { color: #16a34a; } .err { color: #dc2626; } .muted { color: #6b7280; }
+  .hint { font-size: 12px; color: #9ca3af; margin-top: 6px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>入群验证</h1>
+  <p class="desc" id="desc">请把滑块拖到最右侧，完成图片滑块验证后提交。</p>
+  <div class="slider-wrap">
+    <div class="track" id="track"></div>
+    <div class="fill" id="fill"></div>
+    <div class="thumb" id="thumb" role="slider" aria-label="滑块验证"></div>
+  </div>
+  <button class="btn" id="submit" disabled>提交验证</button>
+  <div class="status muted" id="status">正在初始化 Telegram 小程序……</div>
+  <div class="hint">完成后机器人会自动解除限制，请勿关闭本页面。</div>
+</div>
+<script>
+  (function () {
+    var tg = window.Telegram.WebApp;
+    if (!tg) {
+      document.getElementById("status").textContent = "未检测到 Telegram 小程序环境，请在 Telegram 内打开。";
+      document.getElementById("status").className = "status err";
+      return;
+    }
+    tg.ready();
+    tg.expand();
+
+    var params = new URLSearchParams(location.search);
+    var token = params.get("token") || "";
+
+    var status = document.getElementById("status");
+    var submit = document.getElementById("submit");
+    var thumb = document.getElementById("thumb");
+    var fill = document.getElementById("fill");
+    var track = document.getElementById("track");
+
+    var x = 0;
+    var started = false;
+    var challengeHash = "";
+
+    function clamp(v, mn, mx) { return Math.min(Math.max(v, mn), mx); }
+
+    function move(clientX) {
+      var rect = track.getBoundingClientRect();
+      var startX = rect.left + 8;
+      var maxX = rect.right - 8 - 48;
+      var nx = clamp(clientX - startX, 0, maxX - startX);
+      x = nx;
+      var pct = (maxX - startX) > 0 ? (x / (maxX - startX) * 100) : 0;
+      fill.style.width = pct + "%";
+      thumb.style.transform = "translateX(" + x + "px)";
+      submit.disabled = x < (maxX - startX) * 0.95;
+    }
+
+    thumb.addEventListener("mousedown", function () { started = true; });
+    window.addEventListener("mousemove", function (e) { if (started) move(e.clientX); });
+    window.addEventListener("mouseup", function () { started = false; });
+    thumb.addEventListener("touchstart", function (e) { started = true; e.preventDefault(); }, { passive: false });
+    window.addEventListener("touchmove", function (e) { if (started) move(e.touches[0].clientX); e.preventDefault(); }, { passive: false });
+    window.addEventListener("touchend", function () { started = false; });
+
+    async function loadChallenge() {
+      if (!token) {
+        status.textContent = "缺少验证令牌，无法开始验证。";
+        status.className = "status err";
+        return;
+      }
+      status.textContent = "正在获取验证挑战码……";
+      status.className = "status muted";
+      try {
+        var res = await fetch("/api/webapp/challenge?token=" + encodeURIComponent(token));
+        if (!res.ok) {
+          var err = await res.json().catch(function () { return {}; });
+          status.textContent = err.detail || "获取挑战码失败，状态 " + res.status;
+          status.className = "status err";
+          return;
+        }
+        var data = await res.json();
+        challengeHash = data.hash || "";
+        status.textContent = "已就绪，请完成滑块验证。";
+        status.className = "status muted";
+      } catch (err) {
+        status.textContent = "网络错误，请稍后重试。";
+        status.className = "status err";
+      }
+    }
+
+    submit.addEventListener("click", async function () {
+      if (!challengeHash) {
+        status.textContent = "验证未就绪，请刷新页面重试。";
+        status.className = "status err";
+        submit.disabled = false;
+        return;
+      }
+      submit.disabled = true;
+      status.textContent = "正在提交验证……";
+      status.className = "status muted";
+      try {
+        await tg.sendData(JSON.stringify({ token: token, signature: challengeHash }));
+        status.textContent = "已提交，等待机器人确认……";
+        status.className = "status muted";
+      } catch (err) {
+        status.textContent = "提交失败：" + String(err);
+        status.className = "status err";
+        submit.disabled = false;
+      }
+    });
+
+    loadChallenge();
+  })();
+</script>
+</body>
+</html>

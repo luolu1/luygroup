@@ -20,6 +20,7 @@ sqlx.workspace = true
 sha2.workspace = true
 chrono.workspace = true
 leptos.workspace = true
+minijinja.workspace = true
 
 [lints]
 workspace = true
