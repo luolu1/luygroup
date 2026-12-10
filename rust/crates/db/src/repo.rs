@@ -6,7 +6,7 @@ use rand::seq::SliceRandom;
 use sqlx::PgPool;
 
 use crate::models::{
-    Groups, Members, RedPacketClaims, RedPackets, RequiredChannels, ShopItems, Verifications,
+    Auctions, Groups, Members, RedPacketClaims, RedPackets, RequiredChannels, ShopItems, Verifications,
 };
 
 pub async fn get_group(pool: &PgPool, group_id: i64) -> Result<Option<Groups>> {
@@ -739,4 +739,157 @@ pub async fn draw_lottery(pool: &PgPool, lottery_id: i32) -> Result<Vec<i64>> {
         .context("draw_lottery status")?;
     tx.commit().await.context("draw_lottery commit")?;
     Ok(winners)
+}
+
+pub async fn create_auction(
+    pool: &PgPool,
+    group_id: i64,
+    creator_id: i64,
+    item: &str,
+    description: &str,
+    start_price: i32,
+    step: i32,
+    minutes: i32,
+) -> Result<i32> {
+    let row: (i32,) = sqlx::query_as(
+        "INSERT INTO auctions \
+           (group_id, creator_id, item, description, auction_type, entry_fee, start_price, step, \
+            extend_minutes, hammer_interval, current_price, status, created_at, ends_at) \
+         VALUES ($1,$2,$3,$4,'points',0,$5,$6,1,1,$5,'open',NOW(), NOW() + ($7 * INTERVAL '1 minute')) \
+         RETURNING id",
+    )
+    .bind(group_id)
+    .bind(creator_id)
+    .bind(item)
+    .bind(description)
+    .bind(start_price.max(0))
+    .bind(step.max(1))
+    .bind(minutes.max(1))
+    .fetch_one(pool)
+    .await
+    .context("create_auction")?;
+    Ok(row.0)
+}
+
+pub async fn auction(pool: &PgPool, auction_id: i32) -> Result<Option<Auctions>> {
+    sqlx::query_as::<_, Auctions>("SELECT * FROM auctions WHERE id = $1")
+        .bind(auction_id)
+        .fetch_optional(pool)
+        .await
+        .context("auction")
+}
+
+/// Place a points bid. Freezes the bidder's points, refunds the previous
+/// leader and updates the auction atomically.
+pub async fn place_bid(
+    pool: &PgPool,
+    auction_id: i32,
+    bidder: i64,
+    amount: i32,
+) -> Result<Result<i32, String>> {
+    let mut tx = pool.begin().await.context("place_bid begin")?;
+    let found: Option<Auctions> =
+        sqlx::query_as("SELECT * FROM auctions WHERE id = $1 FOR UPDATE")
+            .bind(auction_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("place_bid lock")?;
+    let Some(auction) = found else {
+        tx.rollback().await.ok();
+        return Ok(Err("竞拍不存在".to_owned()));
+    };
+    if auction.status != "open" {
+        tx.rollback().await.ok();
+        return Ok(Err("竞拍已结束".to_owned()));
+    }
+    let minimum = if auction.current_bidder.is_some() {
+        auction.current_price + auction.step
+    } else {
+        auction.start_price.max(auction.current_price)
+    };
+    if amount < minimum {
+        tx.rollback().await.ok();
+        return Ok(Err(format!("出价需不低于 {minimum}")));
+    }
+    let balance: Option<(Option<i32>,)> =
+        sqlx::query_as("SELECT points FROM members WHERE group_id = $1 AND user_id = $2")
+            .bind(auction.group_id)
+            .bind(bidder)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("place_bid balance")?;
+    let balance = balance.and_then(|row| row.0).unwrap_or(0);
+    if balance < amount {
+        tx.rollback().await.ok();
+        return Ok(Err("积分不足".to_owned()));
+    }
+    if let Some(previous) = auction.current_bidder {
+        if previous != bidder {
+            sqlx::query("UPDATE members SET points = points + $3 WHERE group_id = $1 AND user_id = $2")
+                .bind(auction.group_id)
+                .bind(previous)
+                .bind(auction.current_price)
+                .execute(&mut *tx)
+                .await
+                .context("place_bid refund")?;
+            sqlx::query(
+                "INSERT INTO points_transactions (group_id,user_id,amount,balance_after,reason,created_at) \
+                 VALUES ($1,$2,$3,0,'竞拍被超过退款',NOW())",
+            )
+            .bind(auction.group_id)
+            .bind(previous)
+            .bind(auction.current_price)
+            .execute(&mut *tx)
+            .await
+            .context("place_bid refund log")?;
+        }
+    }
+    sqlx::query("UPDATE members SET points = points - $3 WHERE group_id = $1 AND user_id = $2")
+        .bind(auction.group_id)
+        .bind(bidder)
+        .bind(amount)
+        .execute(&mut *tx)
+        .await
+        .context("place_bid deduct")?;
+    sqlx::query("INSERT INTO auction_bids (auction_id, user_id, amount, created_at) VALUES ($1,$2,$3,NOW())")
+        .bind(auction_id)
+        .bind(bidder)
+        .bind(amount)
+        .execute(&mut *tx)
+        .await
+        .context("place_bid insert")?;
+    sqlx::query("UPDATE auctions SET current_price = $2, current_bidder = $3 WHERE id = $1")
+        .bind(auction_id)
+        .bind(amount)
+        .bind(bidder)
+        .execute(&mut *tx)
+        .await
+        .context("place_bid update")?;
+    tx.commit().await.context("place_bid commit")?;
+    Ok(Ok(amount))
+}
+
+pub async fn finish_auction(pool: &PgPool, auction_id: i32) -> Result<Option<i64>> {
+    let mut tx = pool.begin().await.context("finish_auction begin")?;
+    let found: Option<(String, Option<i64>)> =
+        sqlx::query_as("SELECT status, current_bidder FROM auctions WHERE id = $1 FOR UPDATE")
+            .bind(auction_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("finish_auction lock")?;
+    let Some((status, bidder)) = found else {
+        tx.rollback().await.ok();
+        return Ok(None);
+    };
+    if status != "open" {
+        tx.rollback().await.ok();
+        return Ok(None);
+    }
+    sqlx::query("UPDATE auctions SET status = 'finished' WHERE id = $1")
+        .bind(auction_id)
+        .execute(&mut *tx)
+        .await
+        .context("finish_auction status")?;
+    tx.commit().await.context("finish_auction commit")?;
+    Ok(bidder)
 }

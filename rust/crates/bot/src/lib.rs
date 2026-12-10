@@ -176,8 +176,109 @@ async fn handle_command(
         "/cjdraw" => {
             handle_lottery_draw(bot, state, msg, rest).await?;
         }
+        "/jp" | "/auction" => {
+            handle_auction_create(bot, state, msg, rest).await?;
+        }
+        "/bid" => {
+            handle_bid(bot, state, msg, rest).await?;
+        }
+        "/finish" | "/aucfinish" => {
+            handle_auction_finish(bot, state, msg, rest).await?;
+        }
         _ => {}
     }
+    Ok(())
+}
+
+async fn handle_auction_create(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    rest: &str,
+) -> Result<()> {
+    if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+        bot.send_message(msg.chat.id, "请在群组中使用。").await?;
+        return Ok(());
+    }
+    let Some(sender) = msg.from.as_ref() else { return Ok(()) };
+    if !is_admin(bot, msg.chat.id, sender.id).await {
+        bot.send_message(msg.chat.id, "只有管理员可以发起竞拍。").await?;
+        return Ok(());
+    }
+    let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+    if parts.len() < 4 {
+        bot.send_message(msg.chat.id, "用法：/jp 物品 | 起拍价 | 加价幅度 | 持续分钟").await?;
+        return Ok(());
+    }
+    let item = parts[0];
+    let start: i32 = parts[1].parse().unwrap_or(0);
+    let step: i32 = parts[2].parse().unwrap_or(0);
+    let minutes: i32 = parts[3].parse().unwrap_or(0);
+    if item.is_empty() || start < 0 || step <= 0 || minutes <= 0 {
+        bot.send_message(msg.chat.id, "参数无效：起拍价>=0，加价幅度>0，分钟>0。").await?;
+        return Ok(());
+    }
+    let group_id = msg.chat.id.0;
+    let creator = i64::try_from(sender.id.0).unwrap_or(0);
+    repo::ensure_group(&state.pool, group_id, "", "", "supergroup").await?;
+    let id = repo::create_auction(&state.pool, group_id, creator, item, item, start, step, minutes).await?;
+    bot.send_message(
+        msg.chat.id,
+        format!("🔨 竞拍开始 #{id}：{item}\n起拍价 {start} 积分，加价 {step}，持续 {minutes} 分钟。\n发送 /bid {id} 金额 出价。"),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn handle_bid(bot: &Bot, state: &BotState, msg: &Message, rest: &str) -> Result<()> {
+    let Some(sender) = msg.from.as_ref() else { return Ok(()) };
+    let mut args = rest.split_whitespace();
+    let (Some(id_raw), Some(amount_raw)) = (args.next(), args.next()) else {
+        bot.send_message(msg.chat.id, "用法：/bid 竞拍编号 金额").await?;
+        return Ok(());
+    };
+    let (Ok(id), Ok(amount)) = (id_raw.parse::<i32>(), amount_raw.parse::<i32>()) else {
+        bot.send_message(msg.chat.id, "竞拍编号和金额必须是整数。").await?;
+        return Ok(());
+    };
+    let bidder = i64::try_from(sender.id.0).unwrap_or(0);
+    repo::ensure_group(&state.pool, msg.chat.id.0, "", "", "supergroup").await?;
+    repo::ensure_member(&state.pool, msg.chat.id.0, bidder, sender.username.as_deref().unwrap_or(""), &sender.first_name).await?;
+    match repo::place_bid(&state.pool, id, bidder, amount).await? {
+        Ok(price) => {
+            bot.send_message(msg.chat.id, format!("💰 {} 出价 {price} 积分，当前领先。", sender.first_name))
+                .await?;
+        }
+        Err(reason) => {
+            bot.send_message(msg.chat.id, format!("❌ 出价失败：{reason}")).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_auction_finish(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    rest: &str,
+) -> Result<()> {
+    let Some(sender) = msg.from.as_ref() else { return Ok(()) };
+    if !is_admin(bot, msg.chat.id, sender.id).await {
+        bot.send_message(msg.chat.id, "只有管理员可以结束竞拍。").await?;
+        return Ok(());
+    }
+    let Some(id) = rest.split_whitespace().next().and_then(|v| v.parse::<i32>().ok()) else {
+        bot.send_message(msg.chat.id, "用法：/finish 竞拍编号").await?;
+        return Ok(());
+    };
+    let winner = repo::finish_auction(&state.pool, id).await.unwrap_or(None);
+    let text = match winner {
+        Some(uid) => format!("🔨 竞拍 #{id} 结束，成交给 <a href=\"tg://user?id={uid}\">{uid}</a>。"),
+        None => format!("🔨 竞拍 #{id} 结束：无人出价或已结束。"),
+    };
+    bot.send_message(msg.chat.id, text)
+        .parse_mode(teloxide::types::ParseMode::Html)
+        .await?;
     Ok(())
 }
 

@@ -211,3 +211,46 @@ async fn lottery_create_enter_draw() -> anyhow::Result<()> {
     sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn auction_bid_refund_and_finish() -> anyhow::Result<()> {
+    let Some(url) = database_url() else {
+        return Ok(());
+    };
+    let pool = lg_db::connect(&url).await?;
+    migrate(&pool).await?;
+
+    let gid: i64 = -900_000_030;
+    sqlx::query("DELETE FROM auction_bids WHERE auction_id IN (SELECT id FROM auctions WHERE group_id=$1)").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM auctions WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM points_transactions WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM members WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
+
+    repo::ensure_group(&pool, gid, "竞拍群", "auc", "supergroup").await?;
+    for uid in [800_001_i64, 800_002] {
+        sqlx::query("INSERT INTO members (group_id, user_id, points) VALUES ($1,$2,100)")
+            .bind(gid)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+    }
+    let auction_id = repo::create_auction(&pool, gid, 800_000, "稀有框", "稀有框", 10, 5, 10).await?;
+
+    assert_eq!(repo::place_bid(&pool, auction_id, 800_001, 10).await?, Ok(10));
+    assert_eq!(repo::member_points(&pool, gid, 800_001).await?, 90);
+    assert!(repo::place_bid(&pool, auction_id, 800_001, 12).await?.is_err());
+    assert_eq!(repo::place_bid(&pool, auction_id, 800_002, 15).await?, Ok(15));
+    assert_eq!(repo::member_points(&pool, gid, 800_001).await?, 100);
+    assert_eq!(repo::member_points(&pool, gid, 800_002).await?, 85);
+
+    assert_eq!(repo::finish_auction(&pool, auction_id).await?, Some(800_002));
+    assert_eq!(repo::finish_auction(&pool, auction_id).await?, None);
+
+    sqlx::query("DELETE FROM auction_bids WHERE auction_id IN (SELECT id FROM auctions WHERE group_id=$1)").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM auctions WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM points_transactions WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM members WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
+    Ok(())
+}
