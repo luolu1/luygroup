@@ -80,3 +80,41 @@ DDL 来源：由 Python SQLAlchemy 模型编译为 PostgreSQL DDL（`migrations/
 
 - 采用 Leptos（SSR，axum 集成）替换 Jinja2 模板；现有页面结构与中文文案保留。
 - 首批实现登录、群组列表/详情、验证与频道设置，其余页面按阶段补齐。
+
+## 实施进度（截至当前）
+
+| 阶段 | 状态 | 提交 | 验证 |
+| --- | --- | --- | --- |
+| P0 骨架 | ✅ | 4ee98c1 | `/healthz` → `{"ok":true,"database":"ok"}`，PG 42 表建成 |
+| P1 数据层 | ✅ | a40f70f | 42 表 row 模型 + 核心 repo；PG 集成测试通过 |
+| P6 数据迁移 | ✅ | 6970ce8 | SQLite→PG 2682 行；42 表行数与 groups 内容一致 |
+| P2 Bot | ✅ 核心 | a3d9b83,fe02d21,6b18b30,a625764,d31cb27 | 验证码、入群验证、超时踢出、必关频道、反广告、管理命令、欢迎语 |
+| P3 Web | ✅ 核心 | 41c4c28,b6b60f7,535ea0f | 登录/会话 cookie、群组列表/详情、反广告设置、验证记录/警告/成员；登录 e2e 通过 |
+| P4 积分 | ✅ 核心 | 5f9f836 | 积分/签到/商城；单元+集成测试 |
+| P5 支付 | ✅ 核心 | 9234221 | Epay 签名/回调/订单结算幂等；单元+集成测试 |
+| P4 玩法其余 | ⏳ 待做 | - | 红包、抽奖、竞拍状态机 |
+| P6 切换 | ⏳ 待做 | - | 双跑对照、切流（需停 Python 轮询再开 RUN_BOT） |
+
+已实现命令：`/id` `/start` `/verify` `/ban` `/mute [分钟]` `/unmute` `/warn` `/jf` `/checkin` `/shop` `/buy`。
+Web 路由：`/login` `/logout` `/groups` `/groups/{id}` `/groups/{id}/settings|verifications|warnings|members` `/payments/epay/notify` `/healthz` `/api/rust/status`。
+
+### 运行
+
+```sh
+cd rust
+export DATABASE_URL=postgres://luygroup:PASSWORD@127.0.0.1:5432/luygroup
+export GROUPGUARD_CONFIG=../config.json
+export WEB_HOST=127.0.0.1 WEB_PORT=18095
+# 仅 Web：
+cargo run -p lg-app
+# 同时跑 Bot（必须先停掉 Python 轮询，避免双轮询同一 token）：
+RUN_BOT=1 cargo run -p lg-app
+```
+
+### 测试
+
+```sh
+DATABASE_URL=postgres://... cargo test --workspace
+# lg-core: captcha/session/detect/payment 单元测试
+# lg-db:   group/member/verification/channel/stat + 订单结算集成测试
+```
