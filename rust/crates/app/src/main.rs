@@ -30,8 +30,10 @@ async fn main() -> Result<()> {
         let token = config.bot.token.clone();
         let bot_pool = pool.clone();
         let secret = config.web.secret_key.clone();
+        let admin_ids = config.bot.admin_ids.clone();
+        let base_url = config.web.base_url.clone();
         tokio::spawn(async move {
-            if let Err(error) = lg_bot::run(token, bot_pool, secret).await {
+            if let Err(error) = lg_bot::run(token, bot_pool, secret, admin_ids, base_url).await {
                 tracing::error!(%error, "telegram bot stopped");
             }
         });

@@ -20,10 +20,18 @@ const MAX_ATTEMPTS: i32 = 3;
 pub struct BotState {
     pub pool: PgPool,
     pub secret: String,
+    pub admin_ids: Vec<i64>,
+    pub base_url: String,
 }
 
 /// Start Telegram long polling until Ctrl-C / SIGTERM.
-pub async fn run(token: String, pool: PgPool, secret: String) -> Result<()> {
+pub async fn run(
+    token: String,
+    pool: PgPool,
+    secret: String,
+    admin_ids: Vec<i64>,
+    base_url: String,
+) -> Result<()> {
     let bot = Bot::new(token);
     let ticker_bot = bot.clone();
     let ticker_pool = pool.clone();
@@ -40,7 +48,7 @@ pub async fn run(token: String, pool: PgPool, secret: String) -> Result<()> {
         .branch(Update::filter_message().endpoint(handle_message))
         .branch(Update::filter_callback_query().endpoint(handle_callback));
     Dispatcher::builder(bot, handler)
-        .dependencies(dptree::deps![BotState { pool, secret }])
+        .dependencies(dptree::deps![BotState { pool, secret, admin_ids, base_url }])
         .enable_ctrlc_handler()
         .build()
         .dispatch()
@@ -185,8 +193,49 @@ async fn handle_command(
         "/finish" | "/aucfinish" => {
             handle_auction_finish(bot, state, msg, rest).await?;
         }
+        "/token" | "/console" | "/panel" | "/panel_token" => {
+            handle_console_token(bot, state, msg).await?;
+        }
         _ => {}
     }
+    Ok(())
+}
+
+async fn handle_console_token(bot: &Bot, state: &BotState, msg: &Message) -> Result<()> {
+    if !msg.chat.is_private() {
+        bot.send_message(msg.chat.id, "🔒 Token 不会在群聊中显示，请私聊机器人发送 /console。")
+            .await?;
+        return Ok(());
+    }
+    let Some(user) = msg.from.as_ref() else { return Ok(()) };
+    let tg = i64::try_from(user.id.0).unwrap_or(0);
+    let role = if state.admin_ids.contains(&tg) { "superadmin" } else { "user" };
+    let console_user = repo::ensure_console_user(
+        &state.pool,
+        tg,
+        user.username.as_deref().unwrap_or(""),
+        &user.first_name,
+        role,
+    )
+    .await?;
+    if !console_user.is_active.unwrap_or(true) {
+        bot.send_message(msg.chat.id, "账号已被停用，请联系超级管理员。").await?;
+        return Ok(());
+    }
+    let token: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(32)
+        .map(char::from)
+        .collect();
+    let token_hash = lg_core::hash::sha256_hex(&token);
+    repo::set_console_token(&state.pool, console_user.id, &token_hash, 15).await?;
+    let url = format!("{}/console?token={token}", state.base_url.trim_end_matches('/'));
+    let text = format!(
+        "🔑 登录码（15 分钟内有效，仅可使用一次）：\n<code>{token}</code>\n\n控制台登录：{url}"
+    );
+    bot.send_message(msg.chat.id, text)
+        .parse_mode(teloxide::types::ParseMode::Html)
+        .await?;
     Ok(())
 }
 

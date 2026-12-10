@@ -85,28 +85,8 @@ struct LoginPayload {
     token: String,
 }
 
-async fn login_submit(
-    State(state): State<WebState>,
-    Form(payload): Form<LoginPayload>,
-) -> Response {
-    let token_hash = sha256_hex(payload.token.trim());
-    let row = query_as::<_, (i64,)>(
-        "SELECT telegram_id FROM console_users \
-         WHERE token_hash = $1 AND is_active = TRUE \
-           AND (token_expires_at IS NULL OR token_expires_at > NOW())",
-    )
-    .bind(&token_hash)
-    .fetch_optional(&state.pool)
-    .await
-    .ok()
-    .flatten();
-
-    let Some((telegram_id,)) = row else {
-        return Redirect::to("/login?err=invalid").into_response();
-    };
-
+async fn finish_login(state: &WebState, telegram_id: i64) -> Response {
     let session_token = session::sign(&state.secret, telegram_id, SESSION_TTL);
-    // One-time login codes burn on use.
     let _ = sqlx::query("UPDATE console_users SET token_hash = '' WHERE telegram_id = $1")
         .bind(telegram_id)
         .execute(&state.pool)
@@ -123,6 +103,46 @@ async fn login_submit(
         response.headers_mut().insert(axum::http::header::SET_COOKIE, value);
     }
     response
+}
+
+async fn exchange_token(state: &WebState, raw: &str) -> Option<i64> {
+    let token_hash = sha256_hex(raw.trim());
+    let row = query_as::<_, (i64,)>(
+        "SELECT telegram_id FROM console_users \
+         WHERE token_hash = $1 AND is_active = TRUE \
+           AND (token_expires_at IS NULL OR token_expires_at > NOW())",
+    )
+    .bind(&token_hash)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten()?;
+    Some(row.0)
+}
+
+async fn login_submit(
+    State(state): State<WebState>,
+    Form(payload): Form<LoginPayload>,
+) -> Response {
+    match exchange_token(&state, &payload.token).await {
+        Some(telegram_id) => finish_login(&state, telegram_id).await,
+        None => Redirect::to("/login?err=invalid").into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenQuery {
+    token: String,
+}
+
+async fn console_login(
+    State(state): State<WebState>,
+    Query(query): Query<TokenQuery>,
+) -> Response {
+    match exchange_token(&state, &query.token).await {
+        Some(telegram_id) => finish_login(&state, telegram_id).await,
+        None => Redirect::to("/login?err=invalid").into_response(),
+    }
 }
 
 async fn logout() -> Response {
@@ -478,6 +498,7 @@ pub fn router(pool: PgPool, secret: String, epay_pid: String, epay_key: String) 
     let state = WebState { pool, secret, epay_pid, epay_key };
     Router::new()
         .route("/login", get(login_page).post(login_submit))
+        .route("/console", get(console_login))
         .route("/logout", post(logout))
         .route("/groups", get(groups_page))
         .route("/groups/{group_id}", get(group_detail))

@@ -36,8 +36,13 @@ step "3/5 stop Python containers (bot + web)"
 
 step "4/5 start Rust (bot + web) on :$WEB_PORT"
 cd "$RUST_DIR"
-DATABASE_URL="$DATABASE_URL" WEB_HOST=0.0.0.0 WEB_PORT="$WEB_PORT" RUN_BOT=1 RUST_LOG=info \
-  nohup "$BIN" >>"$LOG" 2>&1 &
+if command -v setsid >/dev/null 2>&1; then
+  DATABASE_URL="$DATABASE_URL" WEB_HOST=0.0.0.0 WEB_PORT="$WEB_PORT" RUN_BOT=1 RUST_LOG=info \
+    setsid "$BIN" >>"$LOG" 2>&1 &
+else
+  DATABASE_URL="$DATABASE_URL" WEB_HOST=0.0.0.0 WEB_PORT="$WEB_PORT" RUN_BOT=1 RUST_LOG=info \
+    nohup "$BIN" >>"$LOG" 2>&1 &
+fi
 echo $! > "$PID_FILE"
 
 step "5/5 health check"

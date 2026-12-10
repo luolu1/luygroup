@@ -894,3 +894,74 @@ pub async fn finish_auction(pool: &PgPool, auction_id: i32) -> Result<Option<i64
     tx.commit().await.context("finish_auction commit")?;
     Ok(bidder)
 }
+
+pub async fn console_user_by_telegram(
+    pool: &PgPool,
+    telegram_id: i64,
+) -> Result<Option<crate::models::ConsoleUsers>> {
+    sqlx::query_as::<_, crate::models::ConsoleUsers>(
+        "SELECT * FROM console_users WHERE telegram_id = $1",
+    )
+    .bind(telegram_id)
+    .fetch_optional(pool)
+    .await
+    .context("console_user_by_telegram")
+}
+
+pub async fn ensure_console_user(
+    pool: &PgPool,
+    telegram_id: i64,
+    username: &str,
+    display_name: &str,
+    role: &str,
+) -> Result<crate::models::ConsoleUsers> {
+    if let Some(existing) = console_user_by_telegram(pool, telegram_id).await? {
+        sqlx::query(
+            "UPDATE console_users SET username = $2, display_name = $3 WHERE id = $1",
+        )
+        .bind(existing.id)
+        .bind(username)
+        .bind(display_name)
+        .execute(pool)
+        .await
+        .context("ensure_console_user update")?;
+        return console_user_by_telegram(pool, telegram_id)
+            .await?
+            .context("ensure_console_user vanished");
+    }
+    let row: (i32,) = sqlx::query_as(
+        "INSERT INTO console_users (telegram_id, username, display_name, token_hash, role, is_active, balance_cents) \
+         VALUES ($1,$2,$3,'',$4,TRUE,0) RETURNING id",
+    )
+    .bind(telegram_id)
+    .bind(username)
+    .bind(display_name)
+    .bind(role)
+    .fetch_one(pool)
+    .await
+    .context("ensure_console_user insert")?;
+    sqlx::query_as::<_, crate::models::ConsoleUsers>("SELECT * FROM console_users WHERE id = $1")
+        .bind(row.0)
+        .fetch_one(pool)
+        .await
+        .context("ensure_console_user fetch")
+}
+
+pub async fn set_console_token(
+    pool: &PgPool,
+    console_user_id: i32,
+    token_hash: &str,
+    minutes: i32,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE console_users SET token_hash = $2, token_value = NULL, \
+           token_expires_at = NOW() + ($3 * INTERVAL '1 minute') WHERE id = $1",
+    )
+    .bind(console_user_id)
+    .bind(token_hash)
+    .bind(minutes.max(1))
+    .execute(pool)
+    .await
+    .context("set_console_token")?;
+    Ok(())
+}
