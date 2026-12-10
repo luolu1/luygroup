@@ -1737,6 +1737,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "lg-core",
+ "rand 0.8.8",
  "serde",
  "sqlx",
  "tokio",

@@ -1,9 +1,12 @@
 //! Core data-access helpers shared by the bot and web layers.
 
 use anyhow::{Context, Result};
+use rand::Rng;
 use sqlx::PgPool;
 
-use crate::models::{Groups, Members, RequiredChannels, ShopItems, Verifications};
+use crate::models::{
+    Groups, Members, RedPacketClaims, RedPackets, RequiredChannels, ShopItems, Verifications,
+};
 
 pub async fn get_group(pool: &PgPool, group_id: i64) -> Result<Option<Groups>> {
     sqlx::query_as::<_, Groups>("SELECT * FROM groups WHERE id = $1")
@@ -487,4 +490,148 @@ pub async fn settle_payment_order(
     .await
     .context("settle_payment_order ledger")?;
     Ok(true)
+}
+
+pub async fn create_red_packet(
+    pool: &PgPool,
+    group_id: i64,
+    sender_id: i64,
+    total: i32,
+    count: i32,
+    note: &str,
+) -> Result<Result<i32, &'static str>> {
+    if total <= 0 || count <= 0 || count > 100 || total < count {
+        return Ok(Err("红包参数无效（总积分需不少于个数）"));
+    }
+    let balance = member_points(pool, group_id, sender_id).await?;
+    if balance < total {
+        return Ok(Err("积分不足"));
+    }
+    add_points(pool, group_id, sender_id, -total, "发红包").await?;
+    let row: (i32,) = sqlx::query_as(
+        "INSERT INTO red_packets \
+           (group_id, sender_id, total, count, remaining_amount, remaining_count, note, status, created_at, expires_at) \
+         VALUES ($1,$2,$3,$4,$3,$4,$5,'open',NOW(),NOW() + INTERVAL '24 hours') RETURNING id",
+    )
+    .bind(group_id)
+    .bind(sender_id)
+    .bind(total)
+    .bind(count)
+    .bind(note)
+    .fetch_one(pool)
+    .await
+    .context("create_red_packet")?;
+    Ok(Ok(row.0))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    Claimed { amount: i32 },
+    AlreadyClaimed { amount: i32 },
+    Finished,
+    NotFound,
+}
+
+pub async fn claim_red_packet(
+    pool: &PgPool,
+    packet_id: i32,
+    user_id: i64,
+) -> Result<ClaimOutcome> {
+    let mut tx = pool.begin().await.context("claim_red_packet begin")?;
+    let packet: Option<RedPackets> = sqlx::query_as(
+        "SELECT * FROM red_packets WHERE id = $1 FOR UPDATE",
+    )
+    .bind(packet_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("claim_red_packet lock")?;
+    let Some(packet) = packet else {
+        tx.rollback().await.ok();
+        return Ok(ClaimOutcome::NotFound);
+    };
+    if packet.status.as_deref() != Some("open") {
+        tx.rollback().await.ok();
+        return Ok(ClaimOutcome::Finished);
+    }
+    let existing: Option<(Option<i32>,)> = sqlx::query_as(
+        "SELECT amount FROM red_packet_claims WHERE red_packet_id = $1 AND user_id = $2",
+    )
+    .bind(packet_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("claim_red_packet existing")?;
+    if let Some((amount,)) = existing {
+        tx.rollback().await.ok();
+        return Ok(ClaimOutcome::AlreadyClaimed { amount: amount.unwrap_or(0) });
+    }
+    let remaining_count = packet.remaining_count.unwrap_or(0);
+    let remaining_amount = packet.remaining_amount.unwrap_or(0);
+    if remaining_count <= 0 || remaining_amount <= 0 {
+        tx.rollback().await.ok();
+        return Ok(ClaimOutcome::Finished);
+    }
+    let amount = if remaining_count == 1 {
+        remaining_amount
+    } else {
+        let safe_max = (remaining_amount - (remaining_count - 1)).max(1);
+        let average = (remaining_amount / remaining_count).max(1);
+        let hi = (average * 2).max(1);
+        rand::thread_rng().gen_range(1..=hi).min(safe_max).max(1)
+    };
+    sqlx::query(
+        "INSERT INTO red_packet_claims (red_packet_id, user_id, amount, created_at) \
+         VALUES ($1, $2, $3, NOW())",
+    )
+    .bind(packet_id)
+    .bind(user_id)
+    .bind(amount)
+    .execute(&mut *tx)
+    .await
+    .context("claim_red_packet insert")?;
+    let new_count = remaining_count - 1;
+    let new_amount = remaining_amount - amount;
+    let status = if new_count <= 0 || new_amount <= 0 { "finished" } else { "open" };
+    sqlx::query(
+        "UPDATE red_packets SET remaining_count = $2, remaining_amount = $3, status = $4 WHERE id = $1",
+    )
+    .bind(packet_id)
+    .bind(new_count)
+    .bind(new_amount)
+    .bind(status)
+    .execute(&mut *tx)
+    .await
+    .context("claim_red_packet update")?;
+    sqlx::query("UPDATE members SET points = points + $3 WHERE group_id = $1 AND user_id = $2")
+        .bind(packet.group_id.unwrap_or(0))
+        .bind(user_id)
+        .bind(amount)
+        .execute(&mut *tx)
+        .await
+        .context("claim_red_packet credit")?;
+    tx.commit().await.context("claim_red_packet commit")?;
+    Ok(ClaimOutcome::Claimed { amount })
+}
+
+pub async fn red_packet(pool: &PgPool, packet_id: i32) -> Result<Option<RedPackets>> {
+    sqlx::query_as::<_, RedPackets>("SELECT * FROM red_packets WHERE id = $1")
+        .bind(packet_id)
+        .fetch_optional(pool)
+        .await
+        .context("red_packet")
+}
+
+pub async fn red_packet_claim(
+    pool: &PgPool,
+    packet_id: i32,
+    user_id: i64,
+) -> Result<Option<RedPacketClaims>> {
+    sqlx::query_as::<_, RedPacketClaims>(
+        "SELECT * FROM red_packet_claims WHERE red_packet_id = $1 AND user_id = $2",
+    )
+    .bind(packet_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .context("red_packet_claim")
 }

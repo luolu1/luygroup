@@ -123,3 +123,51 @@ async fn settle_payment_order_credits_once() -> anyhow::Result<()> {
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn red_packet_create_and_claim() -> anyhow::Result<()> {
+    let Some(url) = database_url() else {
+        return Ok(());
+    };
+    let pool = lg_db::connect(&url).await?;
+    migrate(&pool).await?;
+
+    let gid: i64 = -900_000_020;
+    let sender: i64 = 500_001;
+    let cleanup = "DELETE FROM red_packet_claims WHERE red_packet_id IN \
+                   (SELECT id FROM red_packets WHERE group_id=$1)";
+    sqlx::query(cleanup).bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM red_packets WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM points_transactions WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM members WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
+
+    repo::ensure_group(&pool, gid, "红包群", "rp", "supergroup").await?;
+    sqlx::query("INSERT INTO members (group_id, user_id, points) VALUES ($1, $2, 100)")
+        .bind(gid)
+        .bind(sender)
+        .execute(&pool)
+        .await?;
+
+    let packet_id = match repo::create_red_packet(&pool, gid, sender, 50, 2, "test").await? {
+        Ok(id) => id,
+        Err(error) => anyhow::bail!("create_red_packet failed: {error}"),
+    };
+    assert_eq!(repo::member_points(&pool, gid, sender).await?, 50);
+
+    let first = repo::claim_red_packet(&pool, packet_id, 600_001).await?;
+    assert!(matches!(first, repo::ClaimOutcome::Claimed { amount } if amount > 0));
+    let repeat = repo::claim_red_packet(&pool, packet_id, 600_001).await?;
+    assert!(matches!(repeat, repo::ClaimOutcome::AlreadyClaimed { .. }));
+    let second = repo::claim_red_packet(&pool, packet_id, 600_002).await?;
+    assert!(matches!(second, repo::ClaimOutcome::Claimed { amount } if amount > 0));
+    let exhausted = repo::claim_red_packet(&pool, packet_id, 600_003).await?;
+    assert_eq!(exhausted, repo::ClaimOutcome::Finished);
+
+    sqlx::query(cleanup).bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM red_packets WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM points_transactions WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM members WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
+    Ok(())
+}

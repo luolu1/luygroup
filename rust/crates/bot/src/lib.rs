@@ -167,7 +167,69 @@ async fn handle_command(
         "/jf" | "/points" | "/checkin" | "/sign" | "/shop" | "/buy" => {
             handle_points_command(bot, state, msg, command, rest).await?;
         }
+        "/redpacket" | "/rp" => {
+            handle_redpacket(bot, state, msg, rest).await?;
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+async fn handle_redpacket(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    rest: &str,
+) -> Result<()> {
+    if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+        bot.send_message(msg.chat.id, "请在群组中使用。").await?;
+        return Ok(());
+    }
+    let Some(user) = msg.from.as_ref() else { return Ok(()) };
+    let mut args = rest.split_whitespace();
+    let total: i32 = match args.next().and_then(|v| v.parse().ok()) {
+        Some(value) => value,
+        None => {
+            bot.send_message(msg.chat.id, "用法：/redpacket 总积分 个数 [备注]").await?;
+            return Ok(());
+        }
+    };
+    let count: i32 = match args.next().and_then(|v| v.parse().ok()) {
+        Some(value) => value,
+        None => {
+            bot.send_message(msg.chat.id, "用法：/redpacket 总积分 个数 [备注]").await?;
+            return Ok(());
+        }
+    };
+    let note: String = args.collect::<Vec<_>>().join(" ");
+    let group_id = msg.chat.id.0;
+    let uid = i64::try_from(user.id.0).unwrap_or(0);
+    let group = repo::ensure_group(&state.pool, group_id, "", "", "supergroup").await?;
+    if !group.points_enabled.unwrap_or(true) {
+        bot.send_message(msg.chat.id, "本群未开启积分系统。").await?;
+        return Ok(());
+    }
+    repo::ensure_member(&state.pool, group_id, uid, user.username.as_deref().unwrap_or(""), &user.first_name)
+        .await?;
+    match repo::create_red_packet(&state.pool, group_id, uid, total, count, &note).await? {
+        Ok(packet_id) => {
+            let name = group.points_name.clone().unwrap_or_else(|| "积分".to_owned());
+            let text = format!(
+                "🧧 {} 发了红包：总额 {total} {name}，共 {count} 个，先到先得！{}",
+                user.first_name,
+                if note.is_empty() { String::new() } else { format!("\n备注：{note}") }
+            );
+            let keyboard = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                "🧧 领取红包",
+                format!("rp:{packet_id}"),
+            )]]);
+            bot.send_message(msg.chat.id, text)
+                .reply_markup(keyboard)
+                .await?;
+        }
+        Err(reason) => {
+            bot.send_message(msg.chat.id, format!("❌ 发红包失败：{reason}")).await?;
+        }
     }
     Ok(())
 }
@@ -460,6 +522,19 @@ async fn handle_callback(bot: Bot, query: CallbackQuery, state: BotState) -> Res
     let Some(data) = query.data.as_deref() else {
         return Ok(());
     };
+    if let Some(rest) = data.strip_prefix("rp:") {
+        let packet_id: i32 = rest.trim().parse().unwrap_or(0);
+        let uid = i64::try_from(query.from.id.0).unwrap_or(0);
+        let outcome = repo::claim_red_packet(&state.pool, packet_id, uid).await?;
+        let text = match outcome {
+            repo::ClaimOutcome::Claimed { amount } => format!("🧧 领取成功：{amount} 积分"),
+            repo::ClaimOutcome::AlreadyClaimed { amount } => format!("你已经领过 {amount} 积分了。"),
+            repo::ClaimOutcome::Finished => "红包已领完。".to_owned(),
+            repo::ClaimOutcome::NotFound => "红包不存在。".to_owned(),
+        };
+        bot.answer_callback_query(query.id).text(text).await?;
+        return Ok(());
+    }
     let Some(rest) = data.strip_prefix("verify:") else {
         bot.answer_callback_query(query.id).await?;
         return Ok(());
