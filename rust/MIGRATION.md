@@ -118,3 +118,36 @@ DATABASE_URL=postgres://... cargo test --workspace
 # lg-core: captcha/session/detect/payment 单元测试
 # lg-db:   group/member/verification/channel/stat + 订单结算集成测试
 ```
+
+## 实施进度（最终更新）
+
+| 阶段 | 状态 |
+| --- | --- |
+| P0 骨架 | ✅ 4ee98c1 |
+| P1 数据层 | ✅ a40f70f |
+| P2 Bot（验证/超时踢出/必关频道/反广告/管理命令/欢迎语） | ✅ a3d9b83..d31cb27 |
+| P3 Web（登录/群组/设置/验证记录/警告/成员） | ✅ 41c4c28..535ea0f |
+| P4 积分/签到/商城 | ✅ 5f9f836 |
+| P4 红包 | ✅ a9796d4 |
+| P4 抽奖 | ✅ 5e96897 |
+| P4 竞拍 | ✅ aba9996 |
+| P5 支付（Epay 签名/回调/结算） | ✅ 9234221 |
+| P6 数据迁移（2682 行、42 表校验） | ✅ 6970ce8 |
+| P6 切流 | ⏳ 生产操作：停 Python 轮询 → RUN_BOT=1 启动 Rust → 观察日志 → 切 Nginx/Docker |
+
+### 全部命令（Rust Bot）
+
+`/id` `/start` `/verify` `/ban` `/mute [分钟]` `/unmute` `/warn`
+`/jf` `/checkin` `/shop` `/buy 编号` `/redpacket 总额 个数 [备注]`
+`/cj 标题|奖品|人数 [联系人]` `/cjdraw 编号`
+`/jp 物品|起拍价|加价幅度|分钟` `/bid 编号 金额` `/finish 编号`
+
+### 全部 Web 路由（Rust）
+
+`/login` `/logout` `/groups` `/groups/{id}`（设置+必关频道）
+`/groups/{id}/settings` `/groups/{id}/verifications|warnings|members`
+`/payments/epay/notify` `/healthz` `/api/rust/status`
+
+### 测试结果
+
+`cargo test --workspace`（需 DATABASE_URL）：lg-core 16/16（captcha/session/detect/payment）、lg-db 5/5（群组/验证/频道/统计、订单结算、红包、抽奖、竞拍）。
