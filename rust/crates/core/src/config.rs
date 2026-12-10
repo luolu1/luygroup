@@ -21,6 +21,8 @@ pub struct AppConfig {
     pub database: DatabaseConfig,
     #[serde(default)]
     pub defaults: DefaultsConfig,
+    #[serde(default)]
+    pub payments: PaymentsConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,6 +159,34 @@ impl Default for DefaultsConfig {
             daily_bonus: d5(),
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PaymentsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub epay: EpayConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct EpayConfig {
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub pid: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub r#type: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
+}
+
+fn default_timeout() -> u64 {
+    15
 }
 
 impl AppConfig {

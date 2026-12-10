@@ -21,6 +21,8 @@ const SESSION_TTL: i64 = 86_400;
 pub struct WebState {
     pub pool: PgPool,
     pub secret: String,
+    pub epay_pid: String,
+    pub epay_key: String,
 }
 
 pub struct AuthedAdmin {
@@ -457,8 +459,27 @@ async fn group_members(
     .into_response()
 }
 
-pub fn router(pool: PgPool, secret: String) -> Router {
-    let state = WebState { pool, secret };
+async fn epay_notify(
+    State(state): State<WebState>,
+    Form(params): Form<std::collections::BTreeMap<String, String>>,
+) -> Response {
+    match lg_core::payment::verify_callback(&params, &state.epay_pid, &state.epay_key) {
+        Ok(callback) => {
+            let _ = repo::settle_payment_order(
+                &state.pool,
+                &callback.order_no,
+                callback.amount_cents,
+                &callback.trade_no,
+            )
+            .await;
+            (StatusCode::OK, "success").into_response()
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, format!("fail: {error}")).into_response(),
+    }
+}
+
+pub fn router(pool: PgPool, secret: String, epay_pid: String, epay_key: String) -> Router {
+    let state = WebState { pool, secret, epay_pid, epay_key };
     Router::new()
         .route("/login", get(login_page).post(login_submit))
         .route("/logout", post(logout))
@@ -468,5 +489,6 @@ pub fn router(pool: PgPool, secret: String) -> Router {
         .route("/groups/{group_id}/verifications", get(group_verifications))
         .route("/groups/{group_id}/warnings", get(group_warnings))
         .route("/groups/{group_id}/members", get(group_members))
+        .route("/payments/epay/notify", post(epay_notify))
         .with_state(state)
 }

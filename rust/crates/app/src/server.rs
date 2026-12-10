@@ -47,12 +47,14 @@ async fn status(State(state): State<WebState>) -> impl IntoResponse {
 pub fn router(pool: PgPool, config: AppConfig) -> Router {
     let web_pool = pool.clone();
     let config_secret = config.web.secret_key.clone();
+    let epay_pid = config.payments.epay.pid.clone();
+    let epay_key = config.payments.epay.key.clone();
     let state = WebState { pool, config };
     let api = Router::new()
         .route("/healthz", get(health))
         .route("/api/rust/status", get(status))
         .with_state(state);
-    api.merge(lg_web::router(web_pool, config_secret))
+    api.merge(lg_web::router(web_pool, config_secret, epay_pid, epay_key))
         .layer(TraceLayer::new_for_http())
         .layer(TimeoutLayer::with_status_code(
             http::StatusCode::REQUEST_TIMEOUT,

@@ -58,3 +58,68 @@ async fn group_member_verification_flow() -> anyhow::Result<()> {
     sqlx::query("DELETE FROM groups WHERE id = $1").bind(gid).execute(&pool).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn settle_payment_order_credits_once() -> anyhow::Result<()> {
+    let Some(url) = database_url() else {
+        return Ok(());
+    };
+    let pool = lg_db::connect(&url).await?;
+    migrate(&pool).await?;
+
+    let order_no = "rust-test-order-1";
+    let tg_id: i64 = -990_001;
+    sqlx::query("DELETE FROM account_ledger_entries WHERE user_id IN (SELECT id FROM console_users WHERE telegram_id=$1)")
+        .bind(tg_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM payment_orders WHERE order_no=$1")
+        .bind(order_no)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM console_users WHERE telegram_id=$1")
+        .bind(tg_id)
+        .execute(&pool)
+        .await?;
+
+    let user: (i32,) = sqlx::query_as(
+        "INSERT INTO console_users (telegram_id, token_hash, is_active, balance_cents) \
+         VALUES ($1, 'test-hash', TRUE, 0) RETURNING id",
+    )
+    .bind(tg_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO payment_orders (order_no, user_id, amount_cents, status, fee_cents, charge_cents) \
+         VALUES ($1, $2, 800, 'pending', 0, 0)",
+    )
+    .bind(order_no)
+    .bind(user.0)
+    .execute(&pool)
+    .await?;
+
+    assert!(repo::settle_payment_order(&pool, order_no, 800, "T1").await?);
+    assert!(!repo::settle_payment_order(&pool, order_no, 800, "T2").await?);
+    assert!(!repo::settle_payment_order(&pool, "missing-order", 800, "T3").await?);
+
+    let balance: (i32,) =
+        sqlx::query_as("SELECT balance_cents FROM console_users WHERE id=$1")
+            .bind(user.0)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(balance.0, 800);
+
+    sqlx::query("DELETE FROM account_ledger_entries WHERE user_id=$1")
+        .bind(user.0)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM payment_orders WHERE order_no=$1")
+        .bind(order_no)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM console_users WHERE id=$1")
+        .bind(user.0)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}

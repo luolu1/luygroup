@@ -426,3 +426,65 @@ pub async fn member_points(pool: &PgPool, group_id: i64, user_id: i64) -> Result
             .context("member_points")?;
     Ok(row.and_then(|r| r.0).unwrap_or(0))
 }
+
+/// Settle a pending recharge order: mark paid, credit the console user's
+/// balance and write a ledger row. Idempotent on order status and verifies the
+/// amount matches the order record.
+pub async fn settle_payment_order(
+    pool: &PgPool,
+    order_no: &str,
+    amount_cents: i64,
+    trade_no: &str,
+) -> Result<bool> {
+    let row: Option<(i32, i32, i32, Option<String>)> = sqlx::query_as(
+        "SELECT id, user_id, amount_cents, status FROM payment_orders WHERE order_no = $1",
+    )
+    .bind(order_no)
+    .fetch_optional(pool)
+    .await
+    .context("settle_payment_order lookup")?;
+    let Some((order_id, user_id, expected_cents, status)) = row else {
+        return Ok(false);
+    };
+    if status.as_deref() != Some("pending") || i64::from(expected_cents) != amount_cents {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE payment_orders SET status = 'paid', trade_no = $2, paid_at = NOW(), updated_at = NOW() \
+         WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(order_id)
+    .bind(trade_no)
+    .execute(pool)
+    .await
+    .context("settle_payment_order mark paid")?;
+    if updated.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE console_users SET balance_cents = balance_cents + $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(i32::try_from(amount_cents).unwrap_or(0))
+        .execute(pool)
+        .await
+        .context("settle_payment_order credit")?;
+    let balance: (i32,) =
+        sqlx::query_as("SELECT balance_cents FROM console_users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .context("settle_payment_order balance")?;
+    sqlx::query(
+        "INSERT INTO account_ledger_entries \
+           (user_id, order_id, kind, amount_cents, balance_after_cents, description, created_at) \
+         VALUES ($1, $2, 'recharge', $3, $4, $5, NOW())",
+    )
+    .bind(user_id)
+    .bind(order_id)
+    .bind(i32::try_from(amount_cents).unwrap_or(0))
+    .bind(balance.0)
+    .bind(format!("支付订单 {order_no}"))
+    .execute(pool)
+    .await
+    .context("settle_payment_order ledger")?;
+    Ok(true)
+}

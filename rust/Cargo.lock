@@ -1721,6 +1721,7 @@ dependencies = [
  "chrono",
  "hmac",
  "image",
+ "md-5",
  "rand 0.8.8",
  "regex",
  "serde",
