@@ -176,3 +176,15 @@ bash rust/deploy/rollback.sh
 注意事项：
 - 切流瞬间 Bot 会短暂离线（秒级）。
 - 切流后 Python 不再写 SQLite，Rust 写 PostgreSQL；回滚会用 SQLite 数据（回滚前的 Rust 写入会留在 PG，不回写 SQLite）。
+
+## 切流已完成（生产）
+
+- 执行时间：2026-12-10（UTC），由 `rust/deploy/cutover.sh` 完成：备份 SQLite → 增量同步 2692 行到 PostgreSQL → 停 Python 容器 → 启 Rust。
+- 运行方式：**systemd 服务 `luygroup-rust`**（`/etc/systemd/system/luygroup-rust.service`，EnvironmentFile `/etc/luygroup-rust.env`，`Restart=always`，已 `enable` 开机自启）。二进制 `/opt/luygroup/rust/target/release/luygroup`，监听 0.0.0.0:8090，`RUN_BOT=1`。
+- 验证：`/healthz` → `{"ok":true,"database":"ok"}`；Bot 轮询已启用；`/console?token=` 自动登录正常；PG 数据完整（groups 5、vps 群成员 23）；`systemctl restart` 后自动恢复。
+- 运维命令：
+  - 状态：`systemctl status luygroup-rust`
+  - 重启：`systemctl restart luygroup-rust`
+  - 日志：`journalctl -u luygroup-rust -f` 或 `tail -f data/rust-luygroup.log`
+  - 回滚 Python：`bash rust/deploy/rollback.sh`（会先 `systemctl stop/disable luygroup-rust`，再 `docker compose up -d`）
+- 注意：Python 版已停止；其 SQLite 仅作备份。Rust 写 PostgreSQL。回滚会回到切流时同步的 SQLite 快照，切流后新写入的 PG 数据不会回写（已备份 SQLite 于 `data/optimization-backups/groupguard-pre-rust-*.db`）。

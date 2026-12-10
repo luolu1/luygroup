@@ -5,6 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PID_FILE="$ROOT/data/rust-luygroup.pid"
 
+if systemctl list-unit-files luygroup-rust.service >/dev/null 2>&1; then
+  echo "stopping systemd service luygroup-rust"
+  systemctl stop luygroup-rust 2>/dev/null || true
+  systemctl disable luygroup-rust 2>/dev/null || true
+fi
 if [ -f "$PID_FILE" ]; then
   PID="$(cat "$PID_FILE")"
   echo "stopping Rust pid $PID"
