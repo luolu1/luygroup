@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use rand::Rng;
+use rand::seq::SliceRandom;
 use sqlx::PgPool;
 
 use crate::models::{
@@ -634,4 +635,108 @@ pub async fn red_packet_claim(
     .fetch_optional(pool)
     .await
     .context("red_packet_claim")
+}
+
+pub async fn create_lottery(
+    pool: &PgPool,
+    group_id: i64,
+    creator_id: i64,
+    title: &str,
+    prize: &str,
+    winners_count: i32,
+    claim_contact: &str,
+) -> Result<i32> {
+    let row: (i32,) = sqlx::query_as(
+        "INSERT INTO lotteries \
+           (group_id, creator_id, title, prize, winners_count, claim_contact, status, created_at) \
+         VALUES ($1,$2,$3,$4,$5,$6,'open',NOW()) RETURNING id",
+    )
+    .bind(group_id)
+    .bind(creator_id)
+    .bind(title)
+    .bind(prize)
+    .bind(winners_count.clamp(1, 1000))
+    .bind(claim_contact)
+    .fetch_one(pool)
+    .await
+    .context("create_lottery")?;
+    Ok(row.0)
+}
+
+pub async fn lottery(pool: &PgPool, lottery_id: i32) -> Result<Option<crate::models::Lotteries>> {
+    sqlx::query_as::<_, crate::models::Lotteries>("SELECT * FROM lotteries WHERE id = $1")
+        .bind(lottery_id)
+        .fetch_optional(pool)
+        .await
+        .context("lottery")
+}
+
+pub async fn enter_lottery(pool: &PgPool, lottery_id: i32, user_id: i64) -> Result<bool> {
+    let status: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT status FROM lotteries WHERE id = $1")
+            .bind(lottery_id)
+            .fetch_optional(pool)
+            .await
+            .context("enter_lottery status")?;
+    match status {
+        Some((Some(state),)) if state == "open" => {}
+        _ => return Ok(false),
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO lottery_entries (lottery_id, user_id, created_at) VALUES ($1,$2,NOW()) \
+         ON CONFLICT (lottery_id, user_id) DO NOTHING",
+    )
+    .bind(lottery_id)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .context("enter_lottery insert")?;
+    Ok(inserted.rows_affected() > 0)
+}
+
+pub async fn draw_lottery(pool: &PgPool, lottery_id: i32) -> Result<Vec<i64>> {
+    let mut tx = pool.begin().await.context("draw_lottery begin")?;
+    let lottery: Option<(Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT status, winners_count FROM lotteries WHERE id = $1 FOR UPDATE",
+    )
+    .bind(lottery_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("draw_lottery lock")?;
+    let Some((status, winners_count)) = lottery else {
+        tx.rollback().await.ok();
+        return Ok(Vec::new());
+    };
+    if status.as_deref() != Some("open") {
+        tx.rollback().await.ok();
+        return Ok(Vec::new());
+    }
+    let count = usize::try_from(winners_count.unwrap_or(1).max(1)).unwrap_or(1);
+    let entries: Vec<(i64,)> =
+        sqlx::query_as("SELECT user_id FROM lottery_entries WHERE lottery_id = $1")
+            .bind(lottery_id)
+            .fetch_all(&mut *tx)
+            .await
+            .context("draw_lottery entries")?;
+    let mut ids: Vec<i64> = entries.into_iter().map(|(user_id,)| user_id).collect();
+    ids.shuffle(&mut rand::thread_rng());
+    let winners: Vec<i64> = ids.into_iter().take(count).collect();
+    for winner in &winners {
+        sqlx::query(
+            "INSERT INTO lottery_winners (lottery_id, user_id, drawn_at) VALUES ($1,$2,NOW()) \
+             ON CONFLICT (lottery_id, user_id) DO NOTHING",
+        )
+        .bind(lottery_id)
+        .bind(winner)
+        .execute(&mut *tx)
+        .await
+        .context("draw_lottery winner")?;
+    }
+    sqlx::query("UPDATE lotteries SET status = 'drawn' WHERE id = $1")
+        .bind(lottery_id)
+        .execute(&mut *tx)
+        .await
+        .context("draw_lottery status")?;
+    tx.commit().await.context("draw_lottery commit")?;
+    Ok(winners)
 }

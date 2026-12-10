@@ -171,3 +171,43 @@ async fn red_packet_create_and_claim() -> anyhow::Result<()> {
     sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn lottery_create_enter_draw() -> anyhow::Result<()> {
+    let Some(url) = database_url() else {
+        return Ok(());
+    };
+    let pool = lg_db::connect(&url).await?;
+    migrate(&pool).await?;
+
+    let gid: i64 = -900_000_021;
+    sqlx::query("DELETE FROM lottery_entries WHERE lottery_id IN (SELECT id FROM lotteries WHERE group_id=$1)").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM lottery_winners WHERE lottery_id IN (SELECT id FROM lotteries WHERE group_id=$1)").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM lotteries WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
+
+    repo::ensure_group(&pool, gid, "抽奖群", "lot", "supergroup").await?;
+    let lottery_id = repo::create_lottery(&pool, gid, 700_001, "测试抽奖", "一个月会员", 2, "管理员").await?;
+
+    assert!(repo::enter_lottery(&pool, lottery_id, 700_101).await?);
+    assert!(!repo::enter_lottery(&pool, lottery_id, 700_101).await?);
+    assert!(repo::enter_lottery(&pool, lottery_id, 700_102).await?);
+    assert!(repo::enter_lottery(&pool, lottery_id, 700_103).await?);
+
+    let winners = repo::draw_lottery(&pool, lottery_id).await?;
+    assert_eq!(winners.len(), 2);
+    let again = repo::draw_lottery(&pool, lottery_id).await?;
+    assert!(again.is_empty());
+    let status: (Option<String>,) = sqlx::query_as("SELECT status FROM lotteries WHERE id=$1")
+        .bind(lottery_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(status.0.as_deref(), Some("drawn"));
+    assert!(!repo::enter_lottery(&pool, lottery_id, 700_104).await?);
+
+    sqlx::query("DELETE FROM lottery_entries WHERE lottery_id IN (SELECT id FROM lotteries WHERE group_id=$1)").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM lottery_winners WHERE lottery_id IN (SELECT id FROM lotteries WHERE group_id=$1)").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM lotteries WHERE group_id=$1").bind(gid).execute(&pool).await?;
+    sqlx::query("DELETE FROM groups WHERE id=$1").bind(gid).execute(&pool).await?;
+    Ok(())
+}

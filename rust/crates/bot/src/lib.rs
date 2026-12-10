@@ -170,8 +170,86 @@ async fn handle_command(
         "/redpacket" | "/rp" => {
             handle_redpacket(bot, state, msg, rest).await?;
         }
+        "/cj" | "/lottery" => {
+            handle_lottery_create(bot, state, msg, rest).await?;
+        }
+        "/cjdraw" => {
+            handle_lottery_draw(bot, state, msg, rest).await?;
+        }
         _ => {}
     }
+    Ok(())
+}
+
+async fn handle_lottery_create(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    rest: &str,
+) -> Result<()> {
+    if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+        bot.send_message(msg.chat.id, "请在群组中使用。").await?;
+        return Ok(());
+    }
+    let Some(sender) = msg.from.as_ref() else { return Ok(()) };
+    if !is_admin(bot, msg.chat.id, sender.id).await {
+        bot.send_message(msg.chat.id, "只有管理员可以发起抽奖。").await?;
+        return Ok(());
+    }
+    let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+    if parts.len() < 3 {
+        bot.send_message(msg.chat.id, "用法：/cj 标题 | 奖品 | 中奖人数 [领奖联系人]").await?;
+        return Ok(());
+    }
+    let title = parts[0];
+    let prize = parts[1];
+    let winners: i32 = parts[2].parse().unwrap_or(0);
+    if title.is_empty() || prize.is_empty() || winners <= 0 {
+        bot.send_message(msg.chat.id, "标题/奖品不能为空，中奖人数需为正整数。").await?;
+        return Ok(());
+    }
+    let contact = parts.get(3).copied().unwrap_or("");
+    let group_id = msg.chat.id.0;
+    let creator = i64::try_from(sender.id.0).unwrap_or(0);
+    repo::ensure_group(&state.pool, group_id, "", "", "supergroup").await?;
+    let id = repo::create_lottery(&state.pool, group_id, creator, title, prize, winners, contact).await?;
+    let text = format!("🎟 抽奖开始：{title}\n奖品：{prize}\n中奖人数：{winners}");
+    let keyboard = InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "🎟 参与抽奖",
+        format!("lot:{id}"),
+    )]]);
+    bot.send_message(msg.chat.id, text).reply_markup(keyboard).await?;
+    Ok(())
+}
+
+async fn handle_lottery_draw(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    rest: &str,
+) -> Result<()> {
+    let Some(sender) = msg.from.as_ref() else { return Ok(()) };
+    if !is_admin(bot, msg.chat.id, sender.id).await {
+        bot.send_message(msg.chat.id, "只有管理员可以开奖。").await?;
+        return Ok(());
+    }
+    let Some(id) = rest.split_whitespace().next().and_then(|v| v.parse::<i32>().ok()) else {
+        bot.send_message(msg.chat.id, "用法：/cjdraw 抽奖编号").await?;
+        return Ok(());
+    };
+    let winners = repo::draw_lottery(&state.pool, id).await.unwrap_or_default();
+    if winners.is_empty() {
+        bot.send_message(msg.chat.id, "开奖失败：抽奖不存在、已开奖或无人参与。").await?;
+        return Ok(());
+    }
+    let list = winners
+        .iter()
+        .map(|uid| format!("<a href=\"tg://user?id={uid}\">{uid}</a>"))
+        .collect::<Vec<_>>()
+        .join("、");
+    bot.send_message(msg.chat.id, format!("🎉 抽奖 #{id} 开奖，中奖者：{list}"))
+        .parse_mode(teloxide::types::ParseMode::Html)
+        .await?;
     Ok(())
 }
 
@@ -522,6 +600,18 @@ async fn handle_callback(bot: Bot, query: CallbackQuery, state: BotState) -> Res
     let Some(data) = query.data.as_deref() else {
         return Ok(());
     };
+    if let Some(rest) = data.strip_prefix("lot:") {
+        let lottery_id: i32 = rest.trim().parse().unwrap_or(0);
+        let uid = i64::try_from(query.from.id.0).unwrap_or(0);
+        let joined = repo::enter_lottery(&state.pool, lottery_id, uid).await.unwrap_or(false);
+        let text = if joined {
+            "🎟 已参与抽奖！".to_owned()
+        } else {
+            "未能参与（可能已参与过或抽奖已结束）。".to_owned()
+        };
+        bot.answer_callback_query(query.id).text(text).await?;
+        return Ok(());
+    }
     if let Some(rest) = data.strip_prefix("rp:") {
         let packet_id: i32 = rest.trim().parse().unwrap_or(0);
         let uid = i64::try_from(query.from.id.0).unwrap_or(0);
