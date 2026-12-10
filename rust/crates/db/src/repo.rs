@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use sqlx::PgPool;
 
-use crate::models::{Groups, Members, RequiredChannels, Verifications};
+use crate::models::{Groups, Members, RequiredChannels, ShopItems, Verifications};
 
 pub async fn get_group(pool: &PgPool, group_id: i64) -> Result<Option<Groups>> {
     sqlx::query_as::<_, Groups>("SELECT * FROM groups WHERE id = $1")
@@ -266,4 +266,163 @@ pub async fn add_warning(
     .await
     .context("add_warning")?;
     Ok(id.0)
+}
+
+pub async fn add_points(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+    delta: i32,
+    reason: &str,
+) -> Result<i32> {
+    ensure_member(pool, group_id, user_id, "", "").await?;
+    sqlx::query("UPDATE members SET points = points + $3 WHERE group_id = $1 AND user_id = $2")
+        .bind(group_id)
+        .bind(user_id)
+        .bind(delta)
+        .execute(pool)
+        .await
+        .context("add_points update")?;
+    let balance: (Option<i32>,) = sqlx::query_as(
+        "SELECT points FROM members WHERE group_id = $1 AND user_id = $2",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .context("add_points balance")?;
+    let balance_after = balance.0.unwrap_or(0);
+    sqlx::query(
+        "INSERT INTO points_transactions (group_id, user_id, amount, balance_after, reason, created_at) \
+         VALUES ($1, $2, $3, $4, $5, NOW())",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .bind(delta)
+    .bind(balance_after)
+    .bind(reason)
+    .execute(pool)
+    .await
+    .context("add_points tx log")?;
+    Ok(balance_after)
+}
+
+pub struct CheckinResult {
+    pub awarded: bool,
+    pub balance: i32,
+    pub bonus: i32,
+}
+
+pub async fn daily_checkin(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+    bonus: i32,
+) -> Result<CheckinResult> {
+    let day = lg_core::day_key();
+    let inserted = sqlx::query(
+        "INSERT INTO daily_checkins (group_id, user_id, day, created_at) \
+         VALUES ($1, $2, $3, NOW()) \
+         ON CONFLICT (group_id, user_id, day) DO NOTHING",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .bind(&day)
+    .execute(pool)
+    .await
+    .context("daily_checkin insert")?;
+    if inserted.rows_affected() == 0 {
+        let balance: (Option<i32>,) =
+            sqlx::query_as("SELECT points FROM members WHERE group_id = $1 AND user_id = $2")
+                .bind(group_id)
+                .bind(user_id)
+                .fetch_one(pool)
+                .await
+                .context("daily_checkin balance")?;
+        return Ok(CheckinResult { awarded: false, balance: balance.0.unwrap_or(0), bonus: 0 });
+    }
+    let balance = add_points(pool, group_id, user_id, bonus, "每日签到").await?;
+    Ok(CheckinResult { awarded: true, balance, bonus })
+}
+
+pub async fn shop_list(pool: &PgPool, group_id: i64) -> Result<Vec<ShopItems>> {
+    sqlx::query_as::<_, ShopItems>(
+        "SELECT * FROM shop_items WHERE group_id = $1 AND enabled = TRUE ORDER BY id ASC",
+    )
+    .bind(group_id)
+    .fetch_all(pool)
+    .await
+    .context("shop_list")
+}
+
+pub async fn shop_buy(
+    pool: &PgPool,
+    group_id: i64,
+    user_id: i64,
+    item_id: i32,
+) -> Result<Result<i32, &'static str>> {
+    let Some(item) = sqlx::query_as::<_, ShopItems>(
+        "SELECT * FROM shop_items WHERE id = $1 AND group_id = $2 AND enabled = TRUE",
+    )
+    .bind(item_id)
+    .bind(group_id)
+    .fetch_optional(pool)
+    .await
+    .context("shop_buy item")?
+    else {
+        return Ok(Err("商品不存在或已下架"));
+    };
+    if item.stock.unwrap_or(0) <= 0 {
+        return Ok(Err("库存不足"));
+    }
+    let cost = item.cost.unwrap_or(0);
+    let balance_row: Option<(Option<i32>,)> =
+        sqlx::query_as("SELECT points FROM members WHERE group_id = $1 AND user_id = $2")
+            .bind(group_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .context("shop_buy balance")?;
+    let Some((balance_opt,)) = balance_row else {
+        return Ok(Err("请先发言获得积分"));
+    };
+    let balance = balance_opt.unwrap_or(0);
+    if balance < cost {
+        return Ok(Err("积分不足"));
+    }
+    let updated = sqlx::query(
+        "UPDATE shop_items SET stock = stock - 1 WHERE id = $1 AND stock > 0",
+    )
+    .bind(item_id)
+    .execute(pool)
+    .await
+    .context("shop_buy stock")?;
+    if updated.rows_affected() == 0 {
+        return Ok(Err("库存不足"));
+    }
+    let new_balance = add_points(pool, group_id, user_id, -cost, "商城购买").await?;
+    sqlx::query(
+        "INSERT INTO shop_orders (group_id, user_id, item_id, cost, status, detail, created_at) \
+         VALUES ($1, $2, $3, $4, 'pending', $5, NOW())",
+    )
+    .bind(group_id)
+    .bind(user_id)
+    .bind(item_id)
+    .bind(cost)
+    .bind(item.reward_text.clone().unwrap_or_default())
+    .execute(pool)
+    .await
+    .context("shop_buy order")?;
+    Ok(Ok(new_balance))
+}
+
+pub async fn member_points(pool: &PgPool, group_id: i64, user_id: i64) -> Result<i32> {
+    let row: Option<(Option<i32>,)> =
+        sqlx::query_as("SELECT points FROM members WHERE group_id = $1 AND user_id = $2")
+            .bind(group_id)
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .context("member_points")?;
+    Ok(row.and_then(|r| r.0).unwrap_or(0))
 }

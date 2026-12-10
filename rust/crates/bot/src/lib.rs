@@ -164,6 +164,94 @@ async fn handle_command(
         "/ban" | "/mute" | "/unmute" | "/warn" => {
             handle_admin_action(bot, state, msg, command, rest).await?;
         }
+        "/jf" | "/points" | "/checkin" | "/sign" | "/shop" | "/buy" => {
+            handle_points_command(bot, state, msg, command, rest).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn handle_points_command(
+    bot: &Bot,
+    state: &BotState,
+    msg: &Message,
+    command: &str,
+    rest: &str,
+) -> Result<()> {
+    if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+        bot.send_message(msg.chat.id, "请在群组中使用。").await?;
+        return Ok(());
+    }
+    let Some(user) = msg.from.as_ref() else { return Ok(()) };
+    let group_id = msg.chat.id.0;
+    let uid = i64::try_from(user.id.0).unwrap_or(0);
+    let group = repo::ensure_group(&state.pool, group_id, "", "", "supergroup").await?;
+    if !group.points_enabled.unwrap_or(true) {
+        bot.send_message(msg.chat.id, "本群未开启积分系统。").await?;
+        return Ok(());
+    }
+    let name = group.points_name.clone().unwrap_or_else(|| "积分".to_owned());
+    let username = user.username.as_deref().unwrap_or("");
+    match command {
+        "/jf" | "/points" => {
+            let balance = repo::member_points(&state.pool, group_id, uid).await.unwrap_or(0);
+            bot.send_message(msg.chat.id, format!("{} 当前 {name}：{balance}", user.first_name))
+                .await?;
+        }
+        "/checkin" | "/sign" => {
+            repo::ensure_member(&state.pool, group_id, uid, username, &user.first_name).await?;
+            let bonus = group.daily_bonus.unwrap_or(5).max(0);
+            let result = repo::daily_checkin(&state.pool, group_id, uid, bonus).await?;
+            let text = if result.awarded {
+                format!(
+                    "✅ 签到成功，获得 {} {name}，当前共 {} {name}。",
+                    result.bonus, result.balance
+                )
+            } else {
+                format!("今天已经签到过了，当前共 {} {name}。", result.balance)
+            };
+            bot.send_message(msg.chat.id, text).await?;
+        }
+        "/shop" => {
+            let items = repo::shop_list(&state.pool, group_id).await.unwrap_or_default();
+            if items.is_empty() {
+                bot.send_message(msg.chat.id, "商城暂无可兑换商品。").await?;
+                return Ok(());
+            }
+            let lines = items
+                .iter()
+                .map(|item| {
+                    format!(
+                        "#{} {} · {} {name} · 库存 {}",
+                        item.id,
+                        item.name.clone().unwrap_or_default(),
+                        item.cost.unwrap_or(0),
+                        item.stock.unwrap_or(0)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            bot.send_message(msg.chat.id, format!("🛒 积分商城\n{lines}\n\n发送 /buy 编号 兑换"))
+                .await?;
+        }
+        "/buy" => {
+            let Some(item_id) = rest.split_whitespace().next().and_then(|v| v.parse::<i32>().ok())
+            else {
+                bot.send_message(msg.chat.id, "用法：/buy 商品编号").await?;
+                return Ok(());
+            };
+            repo::ensure_member(&state.pool, group_id, uid, username, &user.first_name).await?;
+            match repo::shop_buy(&state.pool, group_id, uid, item_id).await? {
+                Ok(balance) => {
+                    bot.send_message(msg.chat.id, format!("✅ 兑换成功，剩余 {balance} {name}。"))
+                        .await?;
+                }
+                Err(reason) => {
+                    bot.send_message(msg.chat.id, format!("❌ 兑换失败：{reason}")).await?;
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
