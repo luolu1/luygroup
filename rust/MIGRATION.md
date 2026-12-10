@@ -151,3 +151,28 @@ DATABASE_URL=postgres://... cargo test --workspace
 ### 测试结果
 
 `cargo test --workspace`（需 DATABASE_URL）：lg-core 16/16（captcha/session/detect/payment）、lg-db 5/5（群组/验证/频道/统计、订单结算、红包、抽奖、竞拍）。
+
+## 切流运行手册（P6）
+
+一键切换与回滚脚本已就绪（`rust/deploy/`），**由管理员在生产机执行**：
+
+```sh
+# 0) 构建 release 二进制（已完成则跳过）
+cd /opt/luygroup/rust && cargo build --release -p lg-app
+
+# 1) 切流（备份 SQLite → 同步最新数据到 PG → 停 Python → 启 Rust → 健康检查）
+export DATABASE_URL="postgres://luygroup:PASSWORD@127.0.0.1:5432/luygroup"
+bash rust/deploy/cutover.sh
+
+# 2) 出问题立即回滚（停 Rust → 重启 Python Docker）
+bash rust/deploy/rollback.sh
+```
+
+脚本行为：
+- `cutover.sh`：缺 `DATABASE_URL`/二进制/SQLite 时拒绝执行；先备份 `data/groupguard.db`，再重放 SQLite→PG 迁移（捕获上次同步后的增量），停止 `groupguard-bot`/`groupguard-web` 两个容器，以 `RUN_BOT=1` 启动 Rust（Bot + Web 同进程，PID 写入 `data/rust-luygroup.pid`），最后对 `/healthz` 做最长 25 秒探测；失败打印日志尾并提示回滚命令。
+- `rollback.sh`：停 Rust 进程、`docker compose up -d` 恢复 Python，确认 8090 健康。
+- 双跑验证已完成：release 二进制（10MB）与 Python Docker 同时在线（18096 vs 8090），群组数据一致。
+
+注意事项：
+- 切流瞬间 Bot 会短暂离线（秒级）。
+- 切流后 Python 不再写 SQLite，Rust 写 PostgreSQL；回滚会用 SQLite 数据（回滚前的 Rust 写入会留在 PG，不回写 SQLite）。
