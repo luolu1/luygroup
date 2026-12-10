@@ -741,6 +741,7 @@ pub async fn draw_lottery(pool: &PgPool, lottery_id: i32) -> Result<Vec<i64>> {
     Ok(winners)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_auction(
     pool: &PgPool,
     group_id: i64,

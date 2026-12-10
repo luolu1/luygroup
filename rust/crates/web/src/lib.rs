@@ -111,11 +111,9 @@ async fn login_submit(
         .bind(telegram_id)
         .execute(&state.pool)
         .await;
-    let body = format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
+    let body = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">\
          <meta http-equiv=\"refresh\" content=\"0;url=/groups\">\
-         </head><body><a href=\"/groups\">继续</a></body></html>"
-    );
+         </head><body><a href=\"/groups\">继续</a></body></html>";
     let mut response = Html(body).into_response();
     if let Ok(value) = format!(
         "{SESSION_COOKIE}={session_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL}"
@@ -315,9 +313,7 @@ async fn check_group_access(
         .await
         .ok()
         .flatten();
-        if bound.is_none() {
-            return None;
-        }
+        bound?;
     }
     Some(group)
 }

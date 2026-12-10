@@ -50,7 +50,7 @@ pub struct WebConfig {
     pub session_max_age: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct DatabaseConfig {
     #[serde(default)]
     pub url: String,
@@ -134,12 +134,6 @@ impl Default for WebConfig {
             base_url: default_base_url(),
             session_max_age: default_session_max_age(),
         }
-    }
-}
-
-impl Default for DatabaseConfig {
-    fn default() -> Self {
-        Self { url: String::new() }
     }
 }
 
